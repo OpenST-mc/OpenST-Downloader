@@ -1,0 +1,39 @@
+{
+	"schemaVersion": 1,
+	"id": "openst_downloader",
+	"version": "1.0.0",
+	"name": "OpenST-Downloader",
+	"description": "Download OpenST archive schematics directly into Minecraft.",
+	"authors": [
+		"OpenST Team"
+	],
+	"contact": {
+		"homepage": "https://github.com/OpenST-mc/website",
+		"sources": "https://github.com/OpenST-mc/OpenST-Downloader"
+	},
+	"license": "CC0-1.0",
+	"icon": "assets/openst_downloader/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"org.openst.downloader.OpenSTDownloader"
+		],
+		"client": [
+			"org.openst.downloader.client.OpenSTDownloaderClient"
+		]
+	},
+	"mixins": [
+		"openst_downloader.mixins.json",
+		{
+			"config": "openst_downloader.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.19.3",
+		"minecraft": "~1.21",
+		"java": ">=21",
+		"fabric-api": "*",
+		"owo": ">=0.12.15"
+	}
+}
