@@ -1,16 +1,27 @@
 package org.openst.downloader.client;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.network.chat.Component;
 
 import org.lwjgl.glfw.GLFW;
 
+import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.data.DataManager;
+import org.openst.downloader.data.Sha256Util;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,6 +54,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
     ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 
     loadData();
+    checkOnlineUpdate();
   }
 
   private void loadData() {
@@ -83,6 +95,15 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
     screenState = new ScreenState(
       Arrays.asList(dataManager.getEntries()), dataManager.getTagRoot());
+    boolean writable = cacheManager.schematicsDirIsWritable();
+    if (!writable) {
+      LOGGER.warn("Schematics dir is not writable: {}", cacheManager.getSchematicsDir());
+      Minecraft.getInstance().execute(() ->
+        Minecraft.getInstance().gui.setOverlayMessage(
+          Component.translatable("toast.schematics_not_writable")
+            .withStyle(ChatFormatting.RED), false));
+    }
+    screenState.setDownloadsAllowed(writable);
     LOGGER.info("Loaded {} machines", dataManager.getTotalCount());
   }
 
@@ -128,5 +149,90 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
         client.setScreen(new OpenSTScreen(screenState, downloadManager));
       }
     });
+  }
+
+  private void checkOnlineUpdate() {
+    CompletableFuture.runAsync(() -> {
+      try {
+        HttpClient client = DefaultConfig.httpClientBuilder(30).build();
+        HttpRequest req = HttpRequest.newBuilder()
+          .uri(URI.create(DefaultConfig.databaseUrl()))
+          .GET()
+          .header("User-Agent", "Mozilla/5.0 OpenST-Downloader")
+          .timeout(Duration.ofSeconds(30))
+          .build();
+        HttpResponse<String> resp = client.send(req,
+          HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 200) return;
+
+        String remoteDb = resp.body();
+        String remoteSha = Sha256Util.computeStringHash(remoteDb);
+        String localSha = cacheManager.readStoredSha256();
+
+        if (remoteSha == null || remoteSha.equals(localSha)) return;
+
+        Minecraft.getInstance().execute(() -> {
+          if (Minecraft.getInstance().screen != null) return;
+          Minecraft.getInstance().setScreen(new ConfirmScreen(confirmed -> {
+            if (confirmed) {
+              applyOnlineUpdate(remoteDb);
+            }
+            Minecraft.getInstance().setScreen(null);
+          }, Component.translatable("dialog.update.title"),
+            Component.translatable("dialog.update.text"),
+            Component.translatable("dialog.update.yes"),
+            Component.translatable("dialog.update.no")));
+        });
+      } catch (Exception e) {
+        LOGGER.warn("Online update check failed", e);
+        Minecraft.getInstance().execute(() ->
+          Minecraft.getInstance().gui.setOverlayMessage(
+            Component.translatable("toast.update_failed")
+              .withStyle(ChatFormatting.YELLOW), false));
+      }
+    });
+  }
+
+  private void applyOnlineUpdate(String remoteDb) {
+    CompletableFuture.runAsync(() -> {
+      try {
+        HttpClient client = DefaultConfig.httpClientBuilder(30).build();
+        HttpRequest req = HttpRequest.newBuilder()
+          .uri(URI.create(DefaultConfig.tagsUrl()))
+          .GET()
+          .header("User-Agent", "Mozilla/5.0 OpenST-Downloader")
+          .timeout(Duration.ofSeconds(30))
+          .build();
+        HttpResponse<String> resp = client.send(req,
+          HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 200) {
+          throw new RuntimeException("Failed to fetch tags: HTTP " + resp.statusCode());
+        }
+        String tagsJson = resp.body();
+        cacheManager.saveCacheAtomically(remoteDb, tagsJson);
+        Minecraft.getInstance().execute(this::reloadData);
+      } catch (Exception e) {
+        LOGGER.warn("Failed to apply online update", e);
+        Minecraft.getInstance().execute(() ->
+          Minecraft.getInstance().gui.setOverlayMessage(
+            Component.literal("OpenST: Failed to update archives")
+              .withStyle(ChatFormatting.RED), false));
+      }
+    });
+  }
+
+  private void reloadData() {
+    try {
+      cacheManager.ensureCacheDir();
+      dataManager.loadLocal(cacheManager.getDatabasePath(),
+        cacheManager.getTagsPath());
+      screenState = new ScreenState(
+        Arrays.asList(dataManager.getEntries()), dataManager.getTagRoot());
+      boolean writable = cacheManager.schematicsDirIsWritable();
+      screenState.setDownloadsAllowed(writable);
+      LOGGER.info("Reloaded {} machines", dataManager.getTotalCount());
+    } catch (Exception e) {
+      LOGGER.warn("Failed to reload data after update", e);
+    }
   }
 }

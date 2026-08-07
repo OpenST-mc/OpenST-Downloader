@@ -2,11 +2,14 @@ package org.openst.downloader.client;
 
 import java.util.function.Consumer;
 
+import org.openst.downloader.data.MachineEntry;
+
 public class DownloadTask {
   public enum State { QUEUED, DOWNLOADING, VERIFYING, DONE, CANCELLED, FAILED }
 
   private final String machineId;
   private final String filename;
+  private final String previewPath;
   private volatile State state;
   private volatile long totalBytes;
   private volatile long downloadedBytes;
@@ -14,9 +17,10 @@ public class DownloadTask {
   private volatile boolean cancelled;
   private volatile String errorMessage;
 
-  public DownloadTask(String machineId, String filename) {
-    this.machineId = machineId;
-    this.filename = filename;
+  public DownloadTask(MachineEntry entry) {
+    this.machineId = entry.getId();
+    this.filename = entry.getFilename();
+    this.previewPath = entry.getPreview();
     this.state = State.QUEUED;
   }
 
@@ -26,6 +30,10 @@ public class DownloadTask {
 
   public String getFilename() {
     return filename;
+  }
+
+  public String getPreviewPath() {
+    return previewPath;
   }
 
   public State getState() {

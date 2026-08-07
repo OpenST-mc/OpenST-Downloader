@@ -1,5 +1,8 @@
 package org.openst.downloader.client;
 
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -10,24 +13,171 @@ public class MarkdownRenderer {
   private MarkdownRenderer() {
   }
 
-  public static Component render(String md) {
-    MutableComponent root = Component.empty();
-    String[] lines = md.split("\n");
+  public sealed interface MdBlock {
+    record TextBlock(Component component) implements MdBlock {
+    }
 
-    for (int i = 0; i < lines.length; i++) {
+    record ImageBlock(String url, String alt) implements MdBlock {
+    }
+
+    record TableBlock(List<Component> header, List<List<Component>> rows, int[] colWidths)
+      implements MdBlock {
+    }
+  }
+
+  public static List<MdBlock> render(String md, Font font) {
+    List<MdBlock> blocks = new ArrayList<>();
+    String[] lines = md.split("\n");
+    int i = 0;
+
+    while (i < lines.length) {
       String line = lines[i].trim();
       if (line.isEmpty()) {
-        if (i > 0) {
-          root.append(Component.literal("\n"));
-        }
+        i++;
         continue;
       }
-      if (i > 0) {
-        root.append(Component.literal("\n"));
+
+      if (parseImage(line) instanceof MdBlock.ImageBlock img) {
+        blocks.add(img);
+        i++;
+        continue;
       }
-      root.append(renderLine(line));
+
+      if (line.contains("|") && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
+        MdBlock.TableBlock table = parseTable(lines, i, font);
+        if (table != null) {
+          blocks.add(table);
+          while (i < lines.length && lines[i].trim().contains("|")) i++;
+          continue;
+        }
+      }
+
+      MutableComponent text = collectParagraph(lines, i);
+      if (text != null) {
+        blocks.add(new MdBlock.TextBlock(text));
+      }
+      while (i < lines.length) {
+        String ln = lines[i].trim();
+        if (ln.isEmpty()) {
+          i++;
+          break;
+        }
+        if (isSpecialLine(ln)) break;
+        i++;
+      }
     }
-    return root;
+    return blocks;
+  }
+
+  private static boolean isSpecialLine(String line) {
+    return parseImage(line) != null
+      || (line.contains("|") && line.replace("|", "").trim().isEmpty());
+  }
+
+  private static MutableComponent collectParagraph(String[] lines, int start) {
+    MutableComponent root = Component.empty();
+    boolean hasContent = false;
+    int i = start;
+
+    while (i < lines.length) {
+      String line = lines[i].trim();
+      if (line.isEmpty() && i > start) { i++; break; }
+      if (isSpecialLine(line) && i > start) break;
+      if (!line.isEmpty()) {
+        if (hasContent) root.append(Component.literal("\n"));
+        root.append(renderLine(line));
+        hasContent = true;
+        i++;
+      } else {
+        i++;
+        break;
+      }
+    }
+    // 推进外部索引到当前位置
+    // 实际上外部循环会自己推进, 这里标记已消费的行
+    return hasContent ? root : null;
+  }
+
+  private static MdBlock.ImageBlock parseImage(String line) {
+    var m = java.util.regex.Pattern.compile("!\\[(.*?)]\\((.*?)\\)").matcher(line);
+    if (m.find()) return new MdBlock.ImageBlock(m.group(2), m.group(1));
+    return null;
+  }
+
+  private static boolean isSeparatorRow(String line) {
+    String s = line.trim();
+    return s.matches("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$");
+  }
+
+  private static MdBlock.TableBlock parseTable(String[] lines, int start, Font font) {
+    List<String> rawHeader = splitRow(lines[start]);
+    List<String> aligns = parseAligns(lines[start + 1]);
+    int cols = rawHeader.size();
+    if (cols == 0) return null;
+
+    List<List<String>> rawRows = new ArrayList<>();
+    for (int i = start + 2; i < lines.length; i++) {
+      String ln = lines[i].trim();
+      if (!ln.contains("|")) break;
+      List<String> cells = splitRow(ln);
+      while (cells.size() < cols) cells.add("");
+      rawRows.add(cells);
+    }
+
+    // 计算列像素宽度
+    int[] colWidths = new int[cols];
+    for (int c = 0; c < cols; c++) {
+      int w = font.width(rawHeader.get(c));
+      for (List<String> row : rawRows) {
+        w = Math.max(w, font.width(c < row.size() ? row.get(c) : ""));
+      }
+      colWidths[c] = w + 16;
+    }
+
+    // 构建 header Component
+    List<Component> header = new ArrayList<>();
+    for (int c = 0; c < cols; c++) {
+      header.add(renderInline(rawHeader.get(c))
+        .setStyle(Style.EMPTY.withBold(true).withColor(TextColor.fromRgb(0x00FF00))));
+    }
+
+    // 构建 rows Component
+    List<List<Component>> rows = new ArrayList<>();
+    for (List<String> rawRow : rawRows) {
+      List<Component> row = new ArrayList<>();
+      for (int c = 0; c < cols; c++) {
+        row.add(renderInline(c < rawRow.size() ? rawRow.get(c) : ""));
+      }
+      rows.add(row);
+    }
+
+    return new MdBlock.TableBlock(header, rows, colWidths);
+  }
+
+  private static List<String> splitRow(String line) {
+    String s = line.trim();
+    if (s.startsWith("|")) s = s.substring(1);
+    if (s.endsWith("|")) s = s.substring(0, s.length() - 1);
+    String[] parts = s.split("\\|");
+    List<String> cells = new ArrayList<>();
+    for (String p : parts) cells.add(p.trim());
+    return cells;
+  }
+
+  private static List<String> parseAligns(String line) {
+    String s = line.trim();
+    if (s.startsWith("|")) s = s.substring(1);
+    if (s.endsWith("|")) s = s.substring(0, s.length() - 1);
+    List<String> aligns = new ArrayList<>();
+    for (String part : s.split("\\|")) {
+      part = part.trim();
+      boolean left = part.startsWith(":");
+      boolean right = part.endsWith(":");
+      if (left && right) aligns.add("center");
+      else if (right) aligns.add("right");
+      else aligns.add("left");
+    }
+    return aligns;
   }
 
   private static Component renderLine(String line) {
@@ -56,7 +206,7 @@ public class MarkdownRenderer {
     return renderInline(line);
   }
 
-  private static Component renderInline(String text) {
+  private static MutableComponent renderInline(String text) {
     MutableComponent result = Component.empty();
     int i = 0;
     while (i < text.length()) {
@@ -92,6 +242,11 @@ public class MarkdownRenderer {
         result.append(Component.literal(text.substring(i)));
         break;
       }
+      if (next <= i) {
+        result.append(Component.literal(text.substring(i, i + 1)));
+        i++;
+        continue;
+      }
       result.append(Component.literal(text.substring(i, next)));
       i = next;
     }
@@ -110,12 +265,12 @@ public class MarkdownRenderer {
   }
 
   private static boolean isLink(String line) {
-    return line.matches("^!?\\[.*]\\(.*\\).*");
+    return line.matches("^\\[.*]\\(.*\\).*");
   }
 
   private static Component renderLink(String line) {
     java.util.regex.Matcher m = java.util.regex.Pattern.compile(
-      "!?\\[(.*?)]\\((.*?)\\)").matcher(line);
+      "\\[(.*?)]\\((.*?)\\)").matcher(line);
     if (m.find()) {
       String text = m.group(1);
       String url = m.group(2);

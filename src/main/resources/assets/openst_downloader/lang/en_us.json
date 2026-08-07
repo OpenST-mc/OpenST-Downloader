@@ -1,4 +1,55 @@
 {
   "key.openst_downloader.open": "Open Archive",
-  "category.openst_downloader": "OpenST Downloader"
+  "category.openst_downloader": "OpenST Downloader",
+
+  "text.config.openst-downloader.title": "OpenST Downloader Settings",
+  "text.config.openst-downloader.option.requestTimeout": "Request Timeout (s)",
+  "text.config.openst-downloader.option.requestTimeout.tooltip": "HTTP request timeout in seconds",
+  "text.config.openst-downloader.option.useCdn": "Use CDN",
+  "text.config.openst-downloader.option.useCdn.tooltip": "Use CDN proxy; disable for direct GitHub access",
+  "text.config.openst-downloader.option.customDownloadBase": "Custom Download Base URL",
+  "text.config.openst-downloader.option.customDownloadBase.tooltip": "Leave empty for default.\nCDN format: https://cdn.openstmc.com/https:/raw.githubusercontent.com/OpenST-mc/website/main/archive/archive/\nProxy format: https://gh-proxy.com/gh/OpenST-mc/website/main/archive/archive/\nMirror format: https://cdn.jsdmirror.com/gh/OpenST-mc/website@main/archive/archive/",
+  "text.config.openst-downloader.option.downloadPath": "Download Path",
+  "text.config.openst-downloader.option.downloadPath.tooltip": "Path relative to game directory. Default: schematics/OpenST",
+  "text.config.openst-downloader.option.proxyEnabled": "Enable Proxy",
+  "text.config.openst-downloader.option.proxyEnabled.tooltip": "Route HTTP requests through an HTTP or SOCKS proxy",
+  "text.config.openst-downloader.option.proxyType": "Proxy Type",
+  "text.config.openst-downloader.option.proxyHost": "Proxy Host",
+  "text.config.openst-downloader.option.proxyPort": "Proxy Port",
+
+  "text.config.openst-downloader.boolean.true": "Yes",
+  "text.config.openst-downloader.boolean.false": "No",
+
+  "screen.openst_downloader.search": "Search...",
+  "screen.openst_downloader.clear_filter": "Clear Filter",
+  "screen.openst_downloader.no_results": "No results",
+  "screen.openst_downloader.author": "Author",
+  "screen.openst_downloader.tags": "Tags",
+  "screen.openst_downloader.loading_preview": "Loading preview...",
+  "screen.openst_downloader.download": "Download",
+  "screen.openst_downloader.downloading": "Downloading...",
+  "screen.openst_downloader.downloaded": "Downloaded",
+  "screen.openst_downloader.retry": "Retry",
+  "screen.openst_downloader.feedback": "Feedback",
+  "screen.openst_downloader.reload": "Reload",
+
+  "dialog.download.title": "Download",
+  "dialog.download.confirm": "Save to %s?",
+  "dialog.download.overwrite": "%s already exists. Overwrite?",
+  "dialog.download.yes": "Confirm",
+  "dialog.download.cancel": "Cancel",
+
+  "dialog.feedback.title": "Feedback",
+  "dialog.feedback.text": "Feedback is not available yet. Coming soon!",
+  "dialog.feedback.ok": "OK",
+
+  "dialog.update.title": "OpenST Downloader",
+  "dialog.update.text": "Archives have been updated. Load new data?",
+  "dialog.update.yes": "Yes",
+  "dialog.update.no": "No",
+
+  "toast.downloaded": "Saved to schematics/OpenST/%s",
+  "toast.failed": "Download failed: %s",
+  "toast.schematics_not_writable": "OpenST: Schematic dir not writable, downloads disabled",
+  "toast.update_failed": "OpenST: Failed to check for updates"
 }

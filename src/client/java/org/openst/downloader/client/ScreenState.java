@@ -22,6 +22,8 @@ public class ScreenState {
   private Consumer<Runnable> uiUpdateCallback;
   private final List<DownloadTask> activeDownloads = new ArrayList<>();
 
+  private boolean downloadsAllowed = true;
+
   public ScreenState(List<MachineEntry> allEntries, TagNode tagRoot) {
     this.allEntries = allEntries;
     this.tagRoot = tagRoot;
@@ -106,4 +108,6 @@ public class ScreenState {
   public List<DownloadTask> getActiveDownloads() { return activeDownloads; }
   public void addDownload(DownloadTask t) { activeDownloads.add(t); }
   public void removeDownload(DownloadTask t) { activeDownloads.remove(t); }
+  public boolean isDownloadsAllowed() { return downloadsAllowed; }
+  public void setDownloadsAllowed(boolean allowed) { downloadsAllowed = allowed; }
 }

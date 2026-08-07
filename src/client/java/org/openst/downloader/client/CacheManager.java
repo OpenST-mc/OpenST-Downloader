@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption;
 
 import net.fabricmc.loader.api.FabricLoader;
 
+import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.data.Sha256Util;
 
 public class CacheManager {
@@ -17,7 +18,7 @@ public class CacheManager {
   public CacheManager() {
     Path gameDir = FabricLoader.getInstance().getGameDir();
     cacheDir = gameDir.resolve("config").resolve("openst_downloader");
-    schematicsDir = gameDir.resolve("schematics").resolve("OpenST");
+    schematicsDir = gameDir.resolve(DefaultConfig.downloadPath());
   }
 
   public Path getDatabasePath() {

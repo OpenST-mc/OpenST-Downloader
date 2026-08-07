@@ -22,16 +22,14 @@ import net.minecraft.resources.ResourceLocation;
 
 import com.mojang.blaze3d.platform.NativeImage;
 
+import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.data.MachineEntry;
 
 public class PreviewLoader {
   private static final Map<String, ResourceLocation> textureCache = new ConcurrentHashMap<>();
   private static final Map<ResourceLocation, int[]> sizeCache = new ConcurrentHashMap<>();
   private static final Map<String, CompletableFuture<Void>> loadingTasks = new ConcurrentHashMap<>();
-  private static final HttpClient CLIENT = HttpClient.newBuilder()
-    .connectTimeout(Duration.ofSeconds(30))
-    .followRedirects(HttpClient.Redirect.NORMAL)
-    .build();
+  private static final HttpClient CLIENT = DefaultConfig.httpClientBuilder(30).build();
 
   private static TextureManager textureManager;
   private static Path dwebpPath;
@@ -107,6 +105,7 @@ public class PreviewLoader {
   private static byte[] download(String url) throws Exception {
     HttpRequest req = HttpRequest.newBuilder()
       .uri(URI.create(url)).GET()
+      .header("User-Agent", "Mozilla/5.0 OpenST-Downloader")
       .timeout(Duration.ofSeconds(30)).build();
     HttpResponse<InputStream> resp = CLIENT.send(req,
       HttpResponse.BodyHandlers.ofInputStream());
@@ -132,7 +131,7 @@ public class PreviewLoader {
       Process proc = new ProcessBuilder(
         dwebpPath.toAbsolutePath().toString(),
         webpFile.toAbsolutePath().toString(),
-        "-scale", "256", "256",
+        "-resize", "256", "256",
         "-o", pngFile.toAbsolutePath().toString()
       ).redirectErrorStream(true).start();
       proc.waitFor();

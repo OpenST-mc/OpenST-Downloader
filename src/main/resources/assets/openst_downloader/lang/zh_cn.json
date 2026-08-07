@@ -1,0 +1,55 @@
+{
+  "key.openst_downloader.open": "打开档案馆",
+  "category.openst_downloader": "OpenST Downloader",
+
+  "text.config.openst-downloader.title": "OpenST Downloader 设置",
+  "text.config.openst-downloader.option.requestTimeout": "请求超时（秒）",
+  "text.config.openst-downloader.option.requestTimeout.tooltip": "HTTP 请求超时时间",
+  "text.config.openst-downloader.option.useCdn": "使用内置 CDN",
+  "text.config.openst-downloader.option.useCdn.tooltip": "关闭则直连 GitHub，开启则使用 OpenST CDN",
+  "text.config.openst-downloader.option.customDownloadBase": "自定义下载代理地址",
+  "text.config.openst-downloader.option.customDownloadBase.tooltip": "留空使用内置地址。\nCDN 格式示例：https://cdn.openstmc.com/https:/raw.githubusercontent.com/OpenST-mc/website/main/archive/archive/\nGH-Proxy 格式示例：https://gh-proxy.com/gh/OpenST-mc/website/main/archive/archive/\nJSDMirror 格式示例：https://cdn.jsdmirror.com/gh/OpenST-mc/website@main/archive/archive/",
+  "text.config.openst-downloader.option.downloadPath": "下载保存路径",
+  "text.config.openst-downloader.option.downloadPath.tooltip": "相对于游戏目录的路径，默认 schematics/OpenST",
+  "text.config.openst-downloader.option.proxyEnabled": "启用代理",
+  "text.config.openst-downloader.option.proxyEnabled.tooltip": "通过 HTTP 或 SOCKS 代理访问网络",
+  "text.config.openst-downloader.option.proxyType": "代理类型",
+  "text.config.openst-downloader.option.proxyHost": "代理主机地址",
+  "text.config.openst-downloader.option.proxyPort": "代理端口",
+
+  "text.config.openst-downloader.boolean.true": "是",
+  "text.config.openst-downloader.boolean.false": "否",
+
+  "screen.openst_downloader.search": "搜索...",
+  "screen.openst_downloader.clear_filter": "清除筛选",
+  "screen.openst_downloader.no_results": "没有结果",
+  "screen.openst_downloader.author": "作者",
+  "screen.openst_downloader.tags": "标签",
+  "screen.openst_downloader.loading_preview": "正在加载预览图...",
+  "screen.openst_downloader.download": "下载",
+  "screen.openst_downloader.downloading": "下载中...",
+  "screen.openst_downloader.downloaded": "已下载",
+  "screen.openst_downloader.retry": "重试",
+  "screen.openst_downloader.feedback": "反馈",
+  "screen.openst_downloader.reload": "重新加载",
+
+  "dialog.download.title": "下载",
+  "dialog.download.confirm": "保存到 %s？",
+  "dialog.download.overwrite": "%s 已存在，覆盖？",
+  "dialog.download.yes": "确认",
+  "dialog.download.cancel": "取消",
+
+  "dialog.feedback.title": "反馈",
+  "dialog.feedback.text": "反馈功能暂未开放，敬请期待！",
+  "dialog.feedback.ok": "好的",
+
+  "dialog.update.title": "OpenST Downloader",
+  "dialog.update.text": "档案馆有更新，加载新数据？",
+  "dialog.update.yes": "是",
+  "dialog.update.no": "否",
+
+  "toast.downloaded": "已保存至 schematics/OpenST/%s",
+  "toast.failed": "下载失败: %s",
+  "toast.schematics_not_writable": "OpenST: 存档目录不可写，下载已禁用",
+  "toast.update_failed": "OpenST: 无法检查更新"
+}

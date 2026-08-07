@@ -30,9 +30,10 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-	// owo-lib: declarative XML UI framework
-	modImplementation "io.wispforest:owo-lib:${project.owo_version}"
-	include "io.wispforest:owo-lib:${project.owo_version}"
+  // owo-lib: declarative XML UI framework
+  modImplementation "io.wispforest:owo-lib:${project.owo_version}"
+  include "io.wispforest:owo-lib:${project.owo_version}"
+  annotationProcessor "io.wispforest:owo-lib:${project.owo_version}"
 }
 
 processResources {
