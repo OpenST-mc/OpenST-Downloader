@@ -1,0 +1,338 @@
+package org.openst.downloader.client.download;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import net.fabricmc.loader.api.FabricLoader;
+import org.openst.downloader.config.DefaultConfig;
+import org.openst.downloader.client.download.litematic.LitematicStorage;
+import org.openst.downloader.util.Sha256Util;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class DownloadManager {
+  private static final Logger LOGGER = LoggerFactory.getLogger(DownloadManager.class);
+  private static final int MAX_ATTEMPTS = 3;
+  private final HttpClient httpClient;
+  private final ExecutorService executor;
+  private final Semaphore semaphore;
+  private final Path schematicsDir;
+  private final int requestTimeoutSeconds;
+  private final LitematicStorage storage;
+
+  public DownloadManager(Path schematicsDir) {
+    this(schematicsDir,
+      DefaultConfig.httpClientBuilder(DefaultConfig.requestTimeout()).build(),
+      DefaultConfig.requestTimeout(),
+      FabricLoader.getInstance().getConfigDir().resolve("openst_downloader/tools"),
+      DefaultConfig.maxConcurrentDownloads());
+  }
+
+  DownloadManager(Path schematicsDir, HttpClient httpClient, int requestTimeoutSeconds) {
+    this(schematicsDir, httpClient, requestTimeoutSeconds, schematicsDir.resolve(".tools"), 3);
+  }
+
+  DownloadManager(Path schematicsDir, HttpClient httpClient, int requestTimeoutSeconds,
+      Path cacheDirectory, int concurrentDownloads) {
+    this.schematicsDir = schematicsDir;
+    this.httpClient = httpClient;
+    this.requestTimeoutSeconds = requestTimeoutSeconds;
+    this.storage = new LitematicStorage(httpClient, cacheDirectory);
+    this.executor = Executors.newVirtualThreadPerTaskExecutor();
+    this.semaphore = new Semaphore(concurrentDownloads);
+  }
+
+  public Path getSchematicsDir() {
+    return schematicsDir;
+  }
+
+  public void startDownload(DownloadTask task, Runnable onComplete) {
+    try {
+      executor.execute(() -> {
+        boolean acquired = false;
+        try {
+          // 等待下载名额的任务也必须能被取消唤醒。
+          task.bindWorker(Thread.currentThread());
+          checkCancelled(task);
+          semaphore.acquire();
+          acquired = true;
+          checkCancelled(task);
+          doDownload(task);
+        } catch (InterruptedException error) {
+          markCancelled(task);
+          Thread.currentThread().interrupt();
+        } catch (Exception error) {
+          synchronized (task) {
+            if (task.getState() == DownloadTask.State.DONE) {
+              LOGGER.warn("Download completion notification failed for {}: {}",
+                task.getFilename(), error.toString());
+            } else if (task.isCancelled() || Thread.currentThread().isInterrupted()
+                || interruptedCause(error)) {
+              markCancelled(task);
+              Thread.currentThread().interrupt();
+            } else {
+              task.setErrorMessage(error.getMessage() == null
+                ? error.toString() : error.getMessage());
+              task.setState(DownloadTask.State.FAILED);
+              LOGGER.warn("Download failed for {}: {}", task.getFilename(), error.toString());
+            }
+          }
+        } finally {
+          if (acquired) {
+            semaphore.release();
+          }
+          task.bindWorker(null);
+          onComplete.run();
+        }
+      });
+    } catch (RejectedExecutionException error) {
+      markCancelled(task);
+      onComplete.run();
+    }
+  }
+
+  private void doDownload(DownloadTask task) throws IOException, InterruptedException {
+    checkCancelled(task);
+    Files.createDirectories(schematicsDir);
+    Path targetPath = schematicsDir.resolve(task.getFilename());
+    for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      checkCancelled(task);
+      Path downloadedPath = Files.createTempFile(schematicsDir, ".openst-download-", ".tmp");
+      Path restoredPath = null;
+      try {
+        synchronized (task) {
+          checkCancelled(task);
+          task.setState(DownloadTask.State.DOWNLOADING);
+          task.setDownloadedBytes(0);
+          task.setTotalBytes(-1);
+        }
+        task.notifyProgress();
+        checkCancelled(task);
+        downloadBytes(task, downloadedPath);
+        checkCancelled(task);
+        synchronized (task) {
+          checkCancelled(task);
+          task.setState(DownloadTask.State.VERIFYING);
+        }
+        task.notifyProgress();
+        checkCancelled(task);
+        Path verifiedPath = downloadedPath;
+        boolean restored = false;
+        if (isLitematic(task.getFilename())) {
+          restoredPath = Files.createTempFile(schematicsDir, ".openst-restored-", ".tmp");
+          // 路径唯一，但非存储格式时恢复器不应留下目标文件。
+          Files.delete(restoredPath);
+          restored = storage.restoreIfStored(downloadedPath, restoredPath,
+            task.getExpectedSha256(),
+            () -> task.isCancelled() || Thread.currentThread().isInterrupted());
+          if (restored) verifiedPath = restoredPath;
+        }
+        checkCancelled(task);
+        // 还原器已校验原始长度、摘要与 NBT，避免重复读取还原后的原件。
+        if (!restored) {
+          validateArchive(verifiedPath, task.getFilename(), task.getExpectedSha256());
+        }
+        // 与 cancel 共用锁：取消成功就不发布，发布成功就保持 DONE。
+        synchronized (task) {
+          checkCancelled(task);
+          Files.move(verifiedPath, targetPath, StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING);
+          task.setState(DownloadTask.State.DONE);
+        }
+        LOGGER.info("Downloaded {} → {}", task.getFilename(), targetPath.toAbsolutePath());
+        task.notifyProgress();
+        return;
+      } catch (TransientDownloadException error) {
+        checkCancelled(task);
+        if (attempt == MAX_ATTEMPTS) {
+          throw error;
+        }
+        LOGGER.warn("Download attempt {} failed for {}: {}", attempt,
+          task.getFilename(), error.getMessage());
+      } finally {
+        cleanupTemp(downloadedPath);
+        cleanupTemp(restoredPath);
+      }
+    }
+  }
+
+  private void downloadBytes(DownloadTask task, Path downloadedPath)
+      throws IOException, InterruptedException {
+    checkCancelled(task);
+    HttpRequest request = HttpRequest.newBuilder()
+      .uri(URI.create(task.getDownloadUrl()))
+      .GET()
+      .header("User-Agent", "OpenST-Downloader")
+      .timeout(Duration.ofSeconds(requestTimeoutSeconds))
+      .build();
+    HttpResponse<InputStream> response;
+    try {
+      response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    } catch (IOException error) {
+      checkCancelled(task);
+      if (interruptedCause(error)) {
+        throw new InterruptedException("Download interrupted");
+      }
+      throw new TransientDownloadException("Cannot reach archive source; check the URL, network"
+        + " or proxy settings", error);
+    }
+    try (InputStream in = response.body()) {
+      checkCancelled(task);
+      int status = response.statusCode();
+      if (status != 200) {
+        String message = status == 429
+          ? "HTTP 429: archive source blocked or rate-limited the request; check source access"
+          : "HTTP " + status + ": archive source rejected the request; check the archive URL";
+        if (status >= 500 && status <= 599) {
+          throw new TransientDownloadException(message, null);
+        }
+        throw new IOException(message);
+      }
+      long contentLength = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+      boolean limited = isLitematic(task.getFilename());
+      checkSizeLimit(limited, contentLength);
+      task.setTotalBytes(contentLength);
+      long downloaded = 0;
+      byte[] buffer = new byte[8192];
+      try (var out = Files.newOutputStream(downloadedPath)) {
+        while (true) {
+          checkCancelled(task);
+          int read;
+          try {
+            read = in.read(buffer);
+          } catch (IOException error) {
+            checkCancelled(task);
+            if (interruptedCause(error)) {
+              throw new InterruptedException("Download interrupted");
+            }
+            throw new TransientDownloadException("Archive transfer interrupted; check network"
+              + " or proxy settings", error);
+          }
+          if (read == -1) {
+            break;
+          }
+          checkCancelled(task);
+          downloaded += read;
+          checkSizeLimit(limited, downloaded);
+          out.write(buffer, 0, read);
+          task.setDownloadedBytes(downloaded);
+          task.notifyProgress();
+        }
+      }
+      checkCancelled(task);
+      if (contentLength >= 0 && downloaded != contentLength) {
+        throw new TransientDownloadException("Incomplete archive transfer: expected "
+          + contentLength + ", got " + downloaded, null);
+      }
+    }
+  }
+
+  private static void markCancelled(DownloadTask task) {
+    synchronized (task) {
+      if (task.getState() == DownloadTask.State.DONE
+          || task.getState() == DownloadTask.State.FAILED) {
+        return;
+      }
+      task.cancel();
+      task.setState(DownloadTask.State.CANCELLED);
+    }
+  }
+
+  private static void checkCancelled(DownloadTask task) throws InterruptedException {
+    if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
+      throw new InterruptedException("Download cancelled");
+    }
+  }
+
+  private static boolean interruptedCause(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof InterruptedException
+          || cause instanceof java.nio.channels.ClosedByInterruptException) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isLitematic(String filename) {
+    return filename.toLowerCase(Locale.ROOT).endsWith(".litematic");
+  }
+
+  private static void checkSizeLimit(boolean limited, long size) throws IOException {
+    if (limited && size > LitematicStorage.MAX_FILE_BYTES) {
+      throw new IOException("Litematic archive exceeds the 128 MiB limit");
+    }
+  }
+
+  static void validateArchive(Path path, String filename, String expectedSha256) throws IOException {
+    checkSizeLimit(isLitematic(filename), Files.size(path));
+    byte[] header;
+    try (InputStream in = Files.newInputStream(path)) {
+      header = in.readNBytes(512);
+    }
+    if (header.length == 0) {
+      throw new IOException("Downloaded file is empty");
+    }
+    String prefix = new String(header, StandardCharsets.ISO_8859_1);
+    if (prefix.startsWith("OSTLTM01")) {
+      throw new IOException("Downloaded OSTLTM01 storage blob instead of original bytes");
+    }
+    String text = prefix.stripLeading().toLowerCase(Locale.ROOT);
+    if (text.startsWith("<!doctype html") || text.startsWith("<html")
+        || text.startsWith("<head") || text.startsWith("<body")) {
+      throw new IOException("Downloaded HTML instead of an archive");
+    }
+    String extension = filename.toLowerCase(Locale.ROOT);
+    boolean zip = header.length >= 4 && header[0] == 'P' && header[1] == 'K'
+      && ((header[2] == 3 && header[3] == 4) || (header[2] == 5 && header[3] == 6)
+        || (header[2] == 7 && header[3] == 8));
+    boolean gzip = header.length >= 3 && (header[0] & 0xff) == 0x1f
+      && (header[1] & 0xff) == 0x8b && header[2] == 8;
+    boolean rar = prefix.startsWith("Rar!\u001a\u0007\u0000")
+      || prefix.startsWith("Rar!\u001a\u0007\u0001\u0000");
+    // 上游有扩展名为 .litematic 的世界 ZIP，校验原始摘要后也允许保存。
+    if ((extension.endsWith(".litematic") && !gzip && !zip)
+        || (extension.endsWith(".zip") && !zip)
+        || (extension.endsWith(".rar") && !rar)) {
+      throw new IOException("Downloaded archive has an invalid format");
+    }
+    if (expectedSha256 == null || expectedSha256.isBlank()
+        || !expectedSha256.equalsIgnoreCase(Sha256Util.computeFileHash(path))) {
+      throw new IOException("Downloaded archive SHA-256 mismatch");
+    }
+  }
+
+  private void cleanupTemp(Path path) {
+    if (path == null) {
+      return;
+    }
+    try {
+      Files.deleteIfExists(path);
+    } catch (IOException error) {
+      LOGGER.warn("Cannot remove temporary download {}: {}", path, error.toString());
+    }
+  }
+
+  private static final class TransientDownloadException extends IOException {
+    TransientDownloadException(String message, IOException cause) {
+      super(message, cause);
+    }
+  }
+
+  public void shutdown() {
+    executor.shutdownNow();
+  }
+}
