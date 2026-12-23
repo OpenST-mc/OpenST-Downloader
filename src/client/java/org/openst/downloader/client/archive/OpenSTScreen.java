@@ -1,4 +1,13 @@
-package org.openst.downloader.client;
+package org.openst.downloader.client.archive;
+
+import org.openst.downloader.client.config.DownloaderSettingsScreen;
+import org.openst.downloader.client.download.DownloadManager;
+import org.openst.downloader.client.download.DownloadTask;
+import org.openst.downloader.client.markdown.MarkdownRenderer;
+import org.openst.downloader.client.markdown.MarkdownView;
+import org.openst.downloader.client.network.UrlBuilder;
+import org.openst.downloader.client.preview.ImageLayout;
+import org.openst.downloader.client.preview.PreviewLoader;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,8 +18,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-import io.wispforest.owo.config.ui.ConfigScreen;
-
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -19,12 +26,12 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.FormattedCharSequence;
 
 import org.openst.downloader.OpenSTDownloader;
-import org.openst.downloader.data.MachineEntry;
-import org.openst.downloader.data.TagNode;
+import org.openst.downloader.archive.MachineEntry;
+import org.openst.downloader.archive.TagNode;
 
 public class OpenSTScreen extends Screen {
   private static final int SIDEBAR_W = 160;
@@ -37,7 +44,14 @@ public class OpenSTScreen extends Screen {
   private Button prevBtn, nextBtn, downloadBtn, feedbackBtn, closeBtn, retryBtn, clearTagBtn, settingsBtn;
   private int rightScroll, leftScroll, detailScroll;
   private MachineEntry lastDetail;
-  private List<MarkdownRenderer.MdBlock> cachedBlocks;
+  private MarkdownView markdownView;
+  private String previewUrl = "";
+  private ResourceLocation lastPreviewTexture;
+  private ImageLayout.Size previewSize;
+  private int detailWidth = -1;
+  private List<String> titleLines = List.of();
+  private List<String> tagLines = List.of();
+  private int markdownX, markdownY, viewportTop, viewportBottom;
   private boolean detailOpen;
   private ScheduledExecutorService debouncer;
   private ScheduledFuture<?> pendingSearch;
@@ -51,6 +65,9 @@ public class OpenSTScreen extends Screen {
 
   @Override
   protected void init() {
+    if (debouncer != null) debouncer.shutdownNow();
+    markdownView = null;
+    detailWidth = -1;
     int btm = height - 26;
     int sx = SIDEBAR_W + 5;
     int rw = width - sx - 5;
@@ -58,6 +75,7 @@ public class OpenSTScreen extends Screen {
     debouncer = Executors.newSingleThreadScheduledExecutor();
     searchField = new EditBox(font, sx, btm, rw - 120, 16, Component.literal(""));
     searchField.setHint(Component.translatable("screen.openst_downloader.search"));
+    searchField.setValue(state.getSearchQuery());
     searchField.setResponder(q -> {
       if (pendingSearch != null) pendingSearch.cancel(false);
       pendingSearch = debouncer.schedule(() ->
@@ -87,7 +105,7 @@ public class OpenSTScreen extends Screen {
     closeBtn.visible = false; addRenderableWidget(closeBtn);
 
     retryBtn = Button.builder(Component.translatable("screen.openst_downloader.reload"), b -> {
-        MachineEntry e = state.getSelectedEntry(); if (e != null) PreviewLoader.retry(UrlBuilder.buildPreviewUrl(e));
+        if (!previewUrl.isEmpty()) PreviewLoader.retry(previewUrl);
       }).size(50, 20).build();
     retryBtn.visible = false; addRenderableWidget(retryBtn);
 
@@ -98,7 +116,9 @@ public class OpenSTScreen extends Screen {
 
   private void closeDetail() {
     state.setSelectedEntry(null); detailScroll = 0; detailOpen = false;
-    cachedBlocks = null;
+    lastDetail = null;
+    markdownView = null;
+    previewUrl = "";
     downloadBtn.visible = closeBtn.visible = retryBtn.visible = feedbackBtn.visible = false;
   }
 
@@ -121,6 +141,10 @@ public class OpenSTScreen extends Screen {
     renderBottomBar(g);
     if (inDetail) renderDetailOverlay(g);
     renderWidgets(g, mx, my, d);
+    Style hovered = markdownStyleAt(mx, my);
+    if (hovered != null && hovered.getClickEvent() != null) {
+      g.renderTooltip(font, Component.literal(hovered.getClickEvent().getValue()), mx, my);
+    }
   }
 
   private void renderWidgets(GuiGraphics g, int mx, int my, float d) {
@@ -210,150 +234,104 @@ public class OpenSTScreen extends Screen {
     g.disableScissor();
   }
 
+  private void prepareDetail(MachineEntry entry, int innerWidth) {
+    if (entry != lastDetail || markdownView == null) {
+      if (entry != lastDetail) detailScroll = 0;
+      lastDetail = entry;
+      detailWidth = -1;
+      previewUrl = UrlBuilder.buildPreviewUrl(entry);
+      if (!previewUrl.isEmpty()) PreviewLoader.loadAsync(previewUrl, null);
+      markdownView = new MarkdownView(font, MarkdownRenderer.render(entry.getDescription()),
+        path -> UrlBuilder.resolveImageUrl(entry, path));
+    }
+    if (detailWidth != innerWidth) {
+      detailWidth = innerWidth;
+      previewSize = null;
+      titleLines = wrap(entry.getName(), innerWidth);
+      tagLines = wrap(Component.translatable("screen.openst_downloader.tags").getString()
+        + ": " + String.join(", ", entry.getTags()), innerWidth);
+    }
+  }
+
   private void renderDetailOverlay(GuiGraphics g) {
-    MachineEntry e = state.getSelectedEntry(); if (e == null) return;
-    if (e != lastDetail) { lastDetail = e; detailScroll = 0; cachedBlocks = null; PreviewLoader.loadAsync(UrlBuilder.buildPreviewUrl(e), null); }
+    MachineEntry entry = state.getSelectedEntry();
+    if (entry == null) return;
+    int pw = Math.min(340, width - 10), px = (width - pw) / 2, py = 20, ph = height - 40;
+    int pad = 8, innerW = pw - pad * 2, btnY = py + ph - 28;
+    prepareDetail(entry, innerW);
+    DownloadTask activeDl = findActiveDownload(entry);
+    boolean hasProgress = activeDl != null
+      && (activeDl.getState() == DownloadTask.State.QUEUED
+        || activeDl.getState() == DownloadTask.State.DOWNLOADING
+        || activeDl.getState() == DownloadTask.State.VERIFYING);
+    viewportTop = py + pad;
+    viewportBottom = btnY - (hasProgress ? 40 : 4);
+    int previewHeight = previewUrl.isEmpty() ? 17 : 160;
+    int headerHeight = titleLines.size() * 12 + 5 + 12 + tagLines.size() * 12 + 5;
+    int totalHeight = headerHeight + previewHeight + markdownView.height(innerW);
+    int visibleHeight = Math.max(1, viewportBottom - viewportTop);
+    int maxScroll = Math.max(0, totalHeight - visibleHeight);
+    detailScroll = clamp(detailScroll, 0, maxScroll);
 
     g.fill(0, 0, width, height, 0xFF000000);
-
-    int pw = Math.min(340, width - 10), px = (width - pw) / 2, py = 20, ph = height - 40;
-    int pad = 8, innerW = pw - pad * 2;
-    int btnH = 24, btnY = py + ph - btnH - 4;
-
-    DownloadTask activeDl = findActiveDownload(e);
-    boolean hasProgress = activeDl != null
-      && activeDl.getState() == DownloadTask.State.DOWNLOADING;
-
-    int contentTop = py + pad;
-    int contentBottom = btnY - (hasProgress ? 40 : 4);
-
     g.fill(px, py, px + pw, py + ph, 0xFF1E1E1E);
     g.fill(px, py, px + pw, py + 1, 0xFFFFAA00);
-    closeBtn.setPosition(px + pw - 25, py + 3); closeBtn.visible = true;
-
-    int y = contentTop;
-
-    // 标题
-    for (String ln : wrap(e.getName(), innerW)) { y += 12; }
+    closeBtn.setPosition(px + pw - 25, py + 3);
+    closeBtn.visible = true;
+    retryBtn.visible = false;
+    g.enableScissor(px + pad, viewportTop, px + pw - pad, viewportBottom);
+    int y = viewportTop - detailScroll;
+    for (String line : titleLines) {
+      g.drawString(font, line, px + pad, y, 0xFF00FF00);
+      y += 12;
+    }
+    drawDiv(g, px + pad, px + pw - pad, y + 1);
     y += 5;
-
-    // 作者 & 标签
+    g.drawString(font, Component.translatable("screen.openst_downloader.author").getString()
+      + ": " + entry.getAuthor(), px + pad, y, 0xFFAAAAAA);
     y += 12;
-    for (String ln : wrap(Component.translatable("screen.openst_downloader.tags").getString()
-      + ": " + String.join(", ", e.getTags()), innerW)) { y += 12; }
+    for (String line : tagLines) {
+      g.drawString(font, line, px + pad, y, 0xFFCCCCCC);
+      y += 12;
+    }
+    drawDiv(g, px + pad, px + pw - pad, y + 1);
     y += 5;
-
-    // 预览图
-    ResourceLocation tex = PreviewLoader.getTexture(UrlBuilder.buildPreviewUrl(e));
-    int imgH = 0;
-    if (tex != null) {
-      retryBtn.visible = false;
-      int tw = PreviewLoader.getTextureWidth(tex), th = PreviewLoader.getTextureHeight(tex);
-      int mw = Math.min(200, innerW), dw = mw, dh = mw * th / Math.max(1, tw);
-      if (dh > 150) { dh = 150; dw = 150 * tw / Math.max(1, th); }
-      imgH = dh + 10;
-      y += imgH;
-    } else {
-      y += 22;
-    }
-    y += 5;
-
-    // 描述
-    if (cachedBlocks == null) {
-      cachedBlocks = MarkdownRenderer.render(e.getDescription(), font);
-      for (MarkdownRenderer.MdBlock block : cachedBlocks) {
-        if (block instanceof MarkdownRenderer.MdBlock.ImageBlock img) {
-          PreviewLoader.loadAsync(img.url(), null);
-        }
-      }
-    }
-    y += calcBlocksHeight(cachedBlocks, innerW);
-
-    // 计算滚动
-    int totalH = y - contentTop;
-    int visibleH = contentBottom - contentTop;
-    int maxScroll = Math.max(0, totalH - visibleH);
-    if (detailScroll > maxScroll) detailScroll = maxScroll;
-    if (detailScroll < 0) detailScroll = 0;
-
-    // 渲染（带滚动偏移）
-    int ry = contentTop - detailScroll;
-
-    g.enableScissor(px + pad, contentTop, px + pw - pad, contentBottom);
-
-    // 标题
-    for (String ln : wrap(e.getName(), innerW)) {
-      if (ry >= contentTop && ry <= contentBottom) g.drawString(font, ln, px + pad, ry, 0xFF00FF00);
-      ry += 12;
-    }
-    ry += 1; drawDiv(g, px + pad, px + pw - pad, ry); ry += 4;
-
-    // 作者 & 标签
-    if (ry >= contentTop && ry <= contentBottom)
-      g.drawString(font, Component.translatable("screen.openst_downloader.author").getString()
-        + ": " + e.getAuthor(), px + pad, ry, 0xFFAAAAAA);
-    ry += 12;
-    for (String ln : wrap(Component.translatable("screen.openst_downloader.tags").getString()
-      + ": " + String.join(", ", e.getTags()), innerW)) {
-      if (ry >= contentTop && ry <= contentBottom) g.drawString(font, ln, px + pad, ry, 0xFFCCCCCC);
-      ry += 12;
-    }
-    ry += 1; drawDiv(g, px + pad, px + pw - pad, ry); ry += 4;
-
-    // 预览图
-    ResourceLocation previewTex = PreviewLoader.getTexture(UrlBuilder.buildPreviewUrl(e));
-    if (previewTex != null) {
-      int tw = PreviewLoader.getTextureWidth(previewTex), th = PreviewLoader.getTextureHeight(previewTex);
-      int mw = Math.min(200, innerW), dw = mw, dh = mw * th / Math.max(1, tw);
-      if (dh > 150) { dh = 150; dw = 150 * tw / Math.max(1, th); }
-      if (ry >= contentTop && ry + dh <= contentBottom) {
-        int imgX = px + (pw - dw) / 2;
-        g.fill(imgX - 1, ry - 1, imgX + dw + 1, ry + dh + 1, 0xFF444444);
-        g.blit(tex, imgX, ry, 0, 0, dw, dh, dw, dh);
-      }
-      ry += dh + 10;
-    } else {
-      if (ry >= contentTop && ry <= contentBottom)
-        g.drawString(font, Component.translatable("screen.openst_downloader.loading_preview"),
-          px + pad, ry, 0xFF888888);
-      retryBtn.setPosition(px + (pw - 50) / 2, ry);
-      retryBtn.visible = true;
-      ry += 22;
-    }
-    ry += 1; drawDiv(g, px + pad, px + pw - pad, ry); ry += 4;
-
-    // 描述
-    ry = renderBlocks(g, cachedBlocks, px, pad, innerW, ry, contentTop, contentBottom);
-
+    renderPreview(g, px + pad, y, innerW);
+    y += previewHeight;
+    markdownX = px + pad;
+    markdownY = y;
+    markdownView.render(g, markdownX, markdownY, viewportTop, viewportBottom);
     g.disableScissor();
 
-    // 滚动条
-    if (visibleH > 0 && totalH > visibleH) {
-      int bh = Math.max(16, visibleH * visibleH / totalH);
-      int bo = maxScroll > 0 ? (int)((long)detailScroll * (visibleH - bh) / maxScroll) : 0;
-      g.fill(px + pw - 6, contentTop + bo, px + pw - 4, contentTop + bo + bh, 0x88AAAAAA);
+    if (totalHeight > visibleHeight) {
+      int barHeight = Math.max(16, visibleHeight * visibleHeight / totalHeight);
+      int offset = detailScroll * (visibleHeight - barHeight) / maxScroll;
+      g.fill(px + pw - 6, viewportTop + offset,
+        px + pw - 4, viewportTop + offset + barHeight, 0x88AAAAAA);
     }
 
-    // 底部按钮（固定）
     int btnW = (innerW - 4) / 2;
     downloadBtn.setPosition(px + pad, btnY);
     downloadBtn.setWidth(btnW);
     downloadBtn.visible = true;
-
     if (hasProgress) {
-      int pct = activeDl.getProgressPercent();
+      int percent = activeDl.getProgressPercent();
       int barX = px + pad, barY = btnY - 8;
       g.fill(barX, barY, barX + innerW, barY + 3, 0xFF444444);
-      g.fill(barX, barY, barX + innerW * pct / 100, barY + 3, 0xFF00AA00);
-      String pctText = activeDl.getFilename() + "  " + pct + "%";
-      pctText = trim(pctText, innerW);
-      g.drawString(font, pctText, px + pad, barY - 12, 0xFFCCCCCC);
-      downloadBtn.setMessage(Component.translatable("screen.openst_downloader.downloading"));
+      g.fill(barX, barY, barX + innerW * percent / 100, barY + 3, 0xFF00AA00);
+      g.drawString(font, trim(activeDl.getFilename() + "  " + percent + "%", innerW),
+        barX, barY - 12, 0xFFCCCCCC);
+      String progressKey = switch (activeDl.getState()) {
+        case QUEUED -> "screen.openst_downloader.queued";
+        case VERIFYING -> "screen.openst_downloader.restoring";
+        default -> "screen.openst_downloader.downloading";
+      };
+      downloadBtn.setMessage(Component.translatable(progressKey));
       downloadBtn.active = false;
     } else if (activeDl != null && activeDl.getState() == DownloadTask.State.FAILED) {
-      String err = activeDl.getErrorMessage();
-      String failText = "Failed: " + (err != null ? err : "unknown");
-      g.drawString(font, trim(failText, innerW), px + pad, btnY - 14, 0xFFFF5555);
+      String error = activeDl.getErrorMessage();
+      g.drawString(font, trim("Failed: " + (error == null ? "unknown" : error), innerW),
+        px + pad, btnY - 14, 0xFFFF5555);
       downloadBtn.setMessage(Component.translatable("screen.openst_downloader.retry"));
       downloadBtn.active = true;
     } else if (activeDl != null && activeDl.getState() == DownloadTask.State.DONE) {
@@ -368,93 +346,40 @@ public class OpenSTScreen extends Screen {
     feedbackBtn.visible = true;
   }
 
+  private void renderPreview(GuiGraphics graphics, int x, int y, int contentWidth) {
+    if (!ImageLayout.intersects(y, 150, viewportTop, viewportBottom)) return;
+    ResourceLocation texture = PreviewLoader.getTexture(previewUrl);
+    if (texture != null) {
+      int sourceWidth = PreviewLoader.getTextureWidth(texture);
+      int sourceHeight = PreviewLoader.getTextureHeight(texture);
+      if (texture != lastPreviewTexture || previewSize == null) {
+        lastPreviewTexture = texture;
+        previewSize = ImageLayout.fit(sourceWidth, sourceHeight, Math.min(200, contentWidth), 150);
+      }
+      ImageLayout.draw(graphics, texture, x + (contentWidth - previewSize.width()) / 2, y,
+        previewSize, sourceWidth, sourceHeight);
+    } else {
+      if (!previewUrl.isEmpty() && !PreviewLoader.isLoading(previewUrl)
+          && !PreviewLoader.hasFailed(previewUrl)) PreviewLoader.loadAsync(previewUrl, null);
+      String key = previewUrl.isEmpty() ? "screen.openst_downloader.no_preview"
+        : PreviewLoader.hasFailed(previewUrl) ? "screen.openst_downloader.preview_failed"
+        : "screen.openst_downloader.loading_preview";
+      graphics.drawString(font, Component.translatable(key), x, y, 0xFF888888);
+      if (PreviewLoader.hasFailed(previewUrl)
+          && y + 18 >= viewportTop && y + 38 <= viewportBottom) {
+        retryBtn.setPosition(x + (contentWidth - 50) / 2, y + 18);
+        retryBtn.visible = true;
+      }
+    }
+  }
+
+  private Style markdownStyleAt(double x, double y) {
+    if (!detailOpen || markdownView == null || y < viewportTop || y >= viewportBottom) return null;
+    return markdownView.styleAt(x - markdownX, y - markdownY);
+  }
+
   private static void drawDiv(GuiGraphics g, int x1, int x2, int y) {
     g.fill(x1, y, x2, y + 1, 0x44FFFFFF);
-  }
-
-  private int calcBlocksHeight(List<MarkdownRenderer.MdBlock> blocks, int innerW) {
-    int h = 0;
-    for (MarkdownRenderer.MdBlock block : blocks) {
-      h += switch (block) {
-        case MarkdownRenderer.MdBlock.TextBlock t -> font.split(t.component(), innerW).size() * 12;
-        case MarkdownRenderer.MdBlock.ImageBlock img -> {
-          ResourceLocation tex = PreviewLoader.getTexture(img.url());
-          if (tex != null) {
-            int tw = PreviewLoader.getTextureWidth(tex);
-            int th = PreviewLoader.getTextureHeight(tex);
-            int mw = Math.min(innerW, 300), dh = mw * th / Math.max(1, tw);
-            if (dh > 200) dh = 200;
-            yield dh + 8;
-          }
-          yield 22;
-        }
-        case MarkdownRenderer.MdBlock.TableBlock t -> {
-          int rows = 1 + t.rows().size();
-          yield rows * 12 + 6;
-        }
-      };
-    }
-    return h;
-  }
-
-  private int renderBlocks(GuiGraphics g, List<MarkdownRenderer.MdBlock> blocks,
-      int px, int pad, int innerW, int ry, int contentTop, int contentBottom) {
-    for (MarkdownRenderer.MdBlock block : blocks) {
-      ry = switch (block) {
-        case MarkdownRenderer.MdBlock.TextBlock t -> {
-          for (FormattedCharSequence line : font.split(t.component(), innerW)) {
-            if (ry >= contentTop && ry <= contentBottom)
-              g.drawString(font, line, px + pad, ry, 0xFFCCCCCC);
-            ry += 12;
-          }
-          yield ry;
-        }
-        case MarkdownRenderer.MdBlock.ImageBlock img -> {
-          ResourceLocation tex = PreviewLoader.getTexture(img.url());
-          if (tex != null) {
-            int tw = PreviewLoader.getTextureWidth(tex);
-            int th = PreviewLoader.getTextureHeight(tex);
-    int mw = Math.min(innerW, 300), dw = mw, dh = mw * th / Math.max(1, tw);
-            if (dh > 200) dh = 200;
-            if (ry >= contentTop && ry + dh <= contentBottom) {
-              int imgX = px + pad + (innerW - dw) / 2;
-              g.fill(imgX - 1, ry - 1, imgX + dw + 1, ry + dh + 1, 0xFF444444);
-              g.blit(tex, imgX, ry, 0, 0, dw, dh, dw, dh);
-            }
-            yield ry + dh + 8;
-          }
-          if (ry >= contentTop && ry <= contentBottom)
-            g.drawString(font, "[Image: " + img.alt() + "]", px + pad, ry, 0xFF888888);
-          yield ry + 22;
-        }
-        case MarkdownRenderer.MdBlock.TableBlock t -> {
-          ry = renderTableRow(g, t.header(), t.colWidths(), px + pad, ry,
-            contentTop, contentBottom, true);
-          if (ry >= contentTop && ry <= contentBottom)
-            drawDiv(g, px + pad, px + pad + innerW, ry);
-          ry += 4;
-          for (List<Component> row : t.rows()) {
-            ry = renderTableRow(g, row, t.colWidths(), px + pad, ry,
-              contentTop, contentBottom, false);
-          }
-          yield ry + 4;
-        }
-      };
-    }
-    return ry;
-  }
-
-  private int renderTableRow(GuiGraphics g, List<Component> cells, int[] colWidths,
-      int baseX, int ry, int contentTop, int contentBottom, boolean header) {
-    if (ry > contentBottom || ry + 12 < contentTop) return ry + 12;
-    int x = baseX;
-    for (int c = 0; c < cells.size(); c++) {
-      int colW = c < colWidths.length ? colWidths[c] : 80;
-      if (ry >= contentTop && ry <= contentBottom)
-        g.drawString(font, cells.get(c), x, ry, header ? 0xFF00FF00 : 0xFFCCCCCC);
-      x += colW;
-    }
-    return ry + 12;
   }
 
   @Override public boolean mouseScrolled(double mx, double my, double sx, double sy) {
@@ -502,7 +427,19 @@ public class OpenSTScreen extends Screen {
   @Override
   public boolean mouseClicked(double mx, double my, int button) {
     if (super.mouseClicked(mx, my, button)) return true;
-    if (detailOpen) return false;
+    if (detailOpen) {
+      if (button != 0) return false;
+      Style style = markdownStyleAt(mx, my);
+      if (style != null && handleComponentClicked(style)) return true;
+      if (markdownView != null && my >= viewportTop && my < viewportBottom) {
+        String image = markdownView.failedImageAt(mx - markdownX, my - markdownY);
+        if (image != null) {
+          PreviewLoader.retry(image);
+          return true;
+        }
+      }
+      return false;
+    }
     if (button == 1 && mx < SIDEBAR_W) { rightClickSidebar((int) my + leftScroll); return true; }
     if (mx < SIDEBAR_W) { clickSidebar((int) my + leftScroll); return true; }
     if (mx > SIDEBAR_W) { clickItem((int) my); return true; }
@@ -536,8 +473,14 @@ public class OpenSTScreen extends Screen {
   }
 
   private void doDownload(MachineEntry e) {
+    DownloadTask previous = findActiveDownload(e);
+    if (previous != null) {
+      DownloadTask.State phase = previous.getState();
+      if (phase == DownloadTask.State.QUEUED || phase == DownloadTask.State.DOWNLOADING
+          || phase == DownloadTask.State.VERIFYING) return;
+      state.removeDownload(previous);
+    }
     DownloadTask t = new DownloadTask(e);
-    Path target = downloadManager.getSchematicsDir().resolve(e.getFilename());
     state.addDownload(t);
     downloadManager.startDownload(t, () -> {
       state.requestUiUpdate(() -> {
@@ -545,7 +488,7 @@ public class OpenSTScreen extends Screen {
           minecraft.gui.setOverlayMessage(
             Component.translatable("toast.downloaded", e.getFilename())
               .withStyle(ChatFormatting.GREEN), false);
-        } else {
+        } else if (t.getState() != DownloadTask.State.CANCELLED) {
           String err = t.getErrorMessage();
           minecraft.gui.setOverlayMessage(
             Component.translatable("toast.failed",
@@ -574,10 +517,15 @@ public class OpenSTScreen extends Screen {
   }
 
   private void openSettings() {
-    minecraft.setScreen(ConfigScreen.create(OpenSTDownloader.CONFIG, this));
+    minecraft.setScreen(new DownloaderSettingsScreen(this, OpenSTDownloader.CONFIG));
   }
 
-  @Override public void removed() { super.removed(); if (debouncer != null) debouncer.shutdownNow(); PreviewLoader.clearCache(minecraft.getTextureManager()); }
+  @Override
+  public void removed() {
+    super.removed();
+    if (pendingSearch != null) pendingSearch.cancel(false);
+    if (debouncer != null) debouncer.shutdownNow();
+  }
 
   private String trim(String s, int w) { if (font.width(s) <= w) return s; for (int i = s.length() - 1; i > 0; i--) if (font.width(s.substring(0, i) + "...") <= w) return s.substring(0, i) + "..."; return "..."; }
   private static int clamp(int v, int min, int max) { return Math.max(min, Math.min(max, v)); }

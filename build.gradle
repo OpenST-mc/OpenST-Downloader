@@ -7,7 +7,8 @@ version = project.mod_version
 group = project.maven_group
 
 repositories {
-	maven { url 'https://maven.wispforest.io/releases' }
+  mavenCentral()
+  maven { url 'https://maven.terraformersmc.com/releases/' }
 }
 
 loom {
@@ -30,10 +31,80 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-  // owo-lib: declarative XML UI framework
-  modImplementation "io.wispforest:owo-lib:${project.owo_version}"
-  include "io.wispforest:owo-lib:${project.owo_version}"
-  annotationProcessor "io.wispforest:owo-lib:${project.owo_version}"
+  modCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
+
+  for (String artifact : ['commonmark', 'commonmark-ext-gfm-tables',
+      'commonmark-ext-gfm-strikethrough', 'commonmark-ext-task-list-items']) {
+    implementation "org.commonmark:${artifact}:${project.commonmark_version}"
+    include "org.commonmark:${artifact}:${project.commonmark_version}"
+  }
+}
+
+sourceSets {
+  contractTest {
+    compileClasspath += sourceSets.main.output + sourceSets.client.output
+    compileClasspath += sourceSets.client.compileClasspath
+    runtimeClasspath += output + compileClasspath + sourceSets.client.runtimeClasspath
+  }
+}
+
+tasks.register('archiveContractTest', JavaExec) {
+  dependsOn tasks.named('contractTestClasses')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.client.archive.ArchiveContractTest'
+}
+
+tasks.register('configContractTest', JavaExec) {
+  dependsOn tasks.named('contractTestClasses')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.config.ConfigContractTest'
+}
+
+def litematicNativeCache = layout.buildDirectory.dir('cache/litematic-native')
+
+tasks.register('prepareLitematicNative', JavaExec) {
+  dependsOn tasks.named('contractTestClasses')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.client.download.litematic.LitematicNativePreparation'
+  args litematicNativeCache.get().asFile.absolutePath
+}
+
+tasks.register('precompInstallContractTest', JavaExec) {
+  dependsOn tasks.named('prepareLitematicNative')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.client.download.litematic.PrecompInstallContractTest'
+  systemProperty 'openst.test.nativeCache', litematicNativeCache.get().asFile.absolutePath
+}
+
+tasks.register('litematicStorageContractTest', JavaExec) {
+  dependsOn tasks.named('precompInstallContractTest')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.client.download.litematic.LitematicStorageContractTest'
+  systemProperty 'openst.test.nativeCache', litematicNativeCache.get().asFile.absolutePath
+}
+
+tasks.register('downloadContractTest', JavaExec) {
+  dependsOn tasks.named('contractTestClasses'), tasks.named('prepareLitematicNative')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.client.download.DownloadContractTest'
+  systemProperty 'openst.test.nativeCache', litematicNativeCache.get().asFile.absolutePath
+}
+
+['previewContractTest': 'preview.PreviewContractTest',
+ 'markdownContractTest': 'markdown.MarkdownContractTest',
+ 'renderingContractTest': 'markdown.RenderingContractTest'].each { taskName, entrypoint ->
+  tasks.register(taskName, JavaExec) {
+    dependsOn tasks.named('contractTestClasses')
+    classpath = sourceSets.contractTest.runtimeClasspath
+    mainClass = "org.openst.downloader.client.${entrypoint}"
+  }
+}
+
+tasks.named('check') {
+  dependsOn tasks.named('archiveContractTest'), tasks.named('downloadContractTest'),
+    tasks.named('previewContractTest'), tasks.named('markdownContractTest'),
+    tasks.named('renderingContractTest'), tasks.named('litematicStorageContractTest'),
+    tasks.named('configContractTest')
 }
 
 processResources {

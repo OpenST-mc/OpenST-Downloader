@@ -1,4 +1,4 @@
-package org.openst.downloader.client;
+package org.openst.downloader.client.archive;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,7 +9,8 @@ import java.nio.file.StandardCopyOption;
 import net.fabricmc.loader.api.FabricLoader;
 
 import org.openst.downloader.config.DefaultConfig;
-import org.openst.downloader.data.Sha256Util;
+import org.openst.downloader.archive.DataManager;
+import org.openst.downloader.util.Sha256Util;
 
 public class CacheManager {
   private final Path cacheDir;
@@ -17,8 +18,13 @@ public class CacheManager {
 
   public CacheManager() {
     Path gameDir = FabricLoader.getInstance().getGameDir();
-    cacheDir = gameDir.resolve("config").resolve("openst_downloader");
+    cacheDir = gameDir.resolve("config").resolve("openst_downloader").resolve("archive-v2");
     schematicsDir = gameDir.resolve(DefaultConfig.downloadPath());
+  }
+
+  CacheManager(Path cacheDir, Path schematicsDir) {
+    this.cacheDir = cacheDir;
+    this.schematicsDir = schematicsDir;
   }
 
   public Path getDatabasePath() {
@@ -79,8 +85,8 @@ public class CacheManager {
     }
     try {
       ensureCacheDir();
-      copyResource("/assets/openst_downloader/data/database.json", dbPath);
-      copyResource("/assets/openst_downloader/data/tags.json", tagsPath);
+      copyResource("/assets/openst_downloader/archive/database.json", dbPath);
+      copyResource("/assets/openst_downloader/archive/tags.json", tagsPath);
       saveSha256(dbPath);
       return true;
     } catch (IOException e) {
@@ -97,7 +103,9 @@ public class CacheManager {
     }
   }
 
-  public void saveCacheAtomically(String databaseJson, String tagsJson) throws IOException {
+  public DataManager saveCacheAtomically(String databaseJson, String tagsJson) throws IOException {
+    DataManager updated = new DataManager();
+    updated.loadFromString(databaseJson, tagsJson);
     byte[] dbBytes = databaseJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     byte[] tagBytes = tagsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     ensureCacheDir();
@@ -105,9 +113,12 @@ public class CacheManager {
     Path tagTmp = getTagsPath().resolveSibling("tags.json.tmp");
     Files.write(dbTmp, dbBytes);
     Files.write(tagTmp, tagBytes);
-    Files.move(dbTmp, getDatabasePath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-    Files.move(tagTmp, getTagsPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    Files.move(dbTmp, getDatabasePath(),
+      StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    Files.move(tagTmp, getTagsPath(),
+      StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     saveSha256(getDatabasePath());
+    return updated;
   }
 
   private void saveSha256(Path dbPath) {

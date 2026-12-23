@@ -13,62 +13,44 @@ public final class DefaultConfig {
   private DefaultConfig() {
   }
 
-  private static OpenSTDownloaderConfig cfg;
+  private static DownloaderConfig cfg;
 
-  public static void init(OpenSTDownloaderConfig config) {
+  public static void init(DownloaderConfig config) {
     cfg = config;
   }
 
   public static int requestTimeout() {
-    return cfg.requestTimeout();
+    return cfg.values().requestTimeout();
   }
 
   public static String downloadPath() {
-    return cfg.downloadPath();
+    return cfg.values().downloadPath();
   }
 
   public static String getDownloadBaseUrl() {
-    String custom = cfg.customDownloadBase();
-    if (custom != null && !custom.isBlank())
-      return custom.endsWith("/") ? custom : custom + "/";
-    if (cfg.useCdn()) {
-      return "https://cdn.openstmc.com/https:/raw.githubusercontent.com"
-        + "/OpenST-mc/website/main/archive/archive/";
+    String custom = cfg.values().customDownloadBase();
+    if (!custom.isBlank()) {
+      return custom.strip().replaceAll("/+$", "") + "/";
     }
-    return "https://raw.githubusercontent.com/OpenST-mc/website"
-      + "/main/archive/archive/";
+    return archiveBaseUrl();
+  }
+
+  private static String archiveBaseUrl() {
+    return useCdn()
+      ? "https://cdn.openstmc.com/https:/raw.githubusercontent.com/OpenST-mc/archive/main/"
+      : "https://raw.githubusercontent.com/OpenST-mc/archive/main/";
   }
 
   public static String databaseUrl() {
-    String custom = cfg.customDownloadBase();
-    if (custom != null && !custom.isBlank()) {
-      String base = custom.endsWith("/") ? custom.substring(0, custom.length() - 1) : custom;
-      return base.substring(0, base.lastIndexOf('/')) + "/data/database.json";
-    }
-    String base = useCDN()
-      ? "https://cdn.openstmc.com/https:/raw.githubusercontent.com"
-        + "/OpenST-mc/website/main/archive"
-      : "https://raw.githubusercontent.com/OpenST-mc/website"
-        + "/main/archive";
-    return base + "/data/database.json";
+    return archiveBaseUrl() + "data/release.json";
   }
 
   public static String tagsUrl() {
-    String custom = cfg.customDownloadBase();
-    if (custom != null && !custom.isBlank()) {
-      String base = custom.endsWith("/") ? custom.substring(0, custom.length() - 1) : custom;
-      return base.substring(0, base.lastIndexOf('/')) + "/data/tags.json";
-    }
-    String base = useCDN()
-      ? "https://cdn.openstmc.com/https:/raw.githubusercontent.com"
-        + "/OpenST-mc/website/main/archive"
-      : "https://raw.githubusercontent.com/OpenST-mc/website"
-        + "/main/archive";
-    return base + "/data/tags.json";
+    return archiveBaseUrl() + "scripts/config.snapshot.json";
   }
 
-  private static boolean useCDN() {
-    return cfg.useCdn();
+  public static boolean useCdn() {
+    return cfg.values().useCdn();
   }
 
   public static int maxConcurrentDownloads() {
@@ -83,9 +65,10 @@ public final class DefaultConfig {
     HttpClient.Builder builder = HttpClient.newBuilder()
       .connectTimeout(Duration.ofSeconds(timeoutSeconds))
       .followRedirects(HttpClient.Redirect.NORMAL);
-    if (cfg.proxyEnabled()) {
-      InetSocketAddress addr = new InetSocketAddress(cfg.proxyHost(), cfg.proxyPort());
-      if ("SOCKS".equalsIgnoreCase(cfg.proxyType())) {
+    var settings = cfg.values();
+    if (settings.proxyEnabled()) {
+      InetSocketAddress addr = new InetSocketAddress(settings.proxyHost(), settings.proxyPort());
+      if ("SOCKS".equalsIgnoreCase(settings.proxyType())) {
         builder.proxy(new ProxySelector() {
           @Override public List<Proxy> select(URI uri) {
             return List.of(new Proxy(Proxy.Type.SOCKS, addr));

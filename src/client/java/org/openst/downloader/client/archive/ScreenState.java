@@ -1,4 +1,6 @@
-package org.openst.downloader.client;
+package org.openst.downloader.client.archive;
+
+import org.openst.downloader.client.download.DownloadTask;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -6,8 +8,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import org.openst.downloader.data.MachineEntry;
-import org.openst.downloader.data.TagNode;
+import org.openst.downloader.archive.MachineEntry;
+import org.openst.downloader.archive.TagNode;
 
 public class ScreenState {
   private final List<MachineEntry> allEntries;
@@ -44,7 +46,7 @@ public class ScreenState {
   // 切换节点（展开为叶子标签后批量切换）
   public void toggleTagNode(TagNode node) {
     List<String> leaves = new ArrayList<>();
-    node.collectAllLeafTags(leaves);
+    node.collectAllTags(leaves);
     if (leaves.isEmpty()) return;
     boolean all = leaves.stream().allMatch(selectedTags::contains);
     if (all) leaves.forEach(selectedTags::remove); else selectedTags.addAll(leaves);
@@ -57,7 +59,7 @@ public class ScreenState {
 
   public boolean isNodeFullySelected(TagNode node) {
     List<String> leaves = new ArrayList<>();
-    node.collectAllLeafTags(leaves);
+    node.collectAllTags(leaves);
     return !leaves.isEmpty() && leaves.stream().allMatch(selectedTags::contains);
   }
 
@@ -84,7 +86,7 @@ public class ScreenState {
 
   private boolean matchesSearch(MachineEntry e, String q) {
     if (q.startsWith("#")) { String tq = q.substring(1); return tq.isEmpty() || e.getTags().stream().anyMatch(t -> t.toLowerCase().contains(tq)); }
-    if (q.contains("sub-") && e.getSubId() != null && e.getSubId().toLowerCase().contains(q)) return true;
+    if (q.contains("sub-") && e.getId().toLowerCase().contains(q)) return true;
     if (e.getName().toLowerCase().contains(q)) return true;
     if (e.getAuthor().toLowerCase().contains(q)) return true;
     if (e.getDescription().toLowerCase().contains(q)) return true;

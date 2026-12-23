@@ -10,6 +10,7 @@ import java.util.concurrent.CompletableFuture;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
@@ -20,8 +21,13 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 import org.openst.downloader.config.DefaultConfig;
-import org.openst.downloader.data.DataManager;
-import org.openst.downloader.data.Sha256Util;
+import org.openst.downloader.archive.DataManager;
+import org.openst.downloader.util.Sha256Util;
+import org.openst.downloader.client.archive.CacheManager;
+import org.openst.downloader.client.archive.OpenSTScreen;
+import org.openst.downloader.client.archive.ScreenState;
+import org.openst.downloader.client.download.DownloadManager;
+import org.openst.downloader.client.preview.PreviewLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,7 +48,9 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
   @Override
   public void onInitializeClient() {
-    PreviewLoader.init();
+    ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+      PreviewLoader.clearCache(client.getTextureManager());
+    });
     directOpenKey = KeyBindingHelper.registerKeyBinding(
       new KeyMapping("key.openst_downloader.open",
         GLFW.GLFW_KEY_H, "category.openst_downloader"));
@@ -68,7 +76,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
           cacheManager.getTagsPath());
         String currentSha = dataManager.getCurrentSha256();
 
-        if (currentSha == null || !storedSha.equals(currentSha)) {
+        if (currentSha == null || !currentSha.equals(storedSha)) {
           cacheManager.invalidateCache();
           cacheManager.seedCacheIfNeeded();
           dataManager.loadLocal(cacheManager.getDatabasePath(),
@@ -88,8 +96,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
           cacheManager.getTagsPath());
       } catch (Exception e2) {
         LOGGER.warn("Seed cache failed, loading from jar", e2);
-        dataManager.loadFromResources(cacheManager.getDatabasePath(),
-          cacheManager.getTagsPath());
+        dataManager.loadFromResources();
       }
     }
 
@@ -209,8 +216,8 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
           throw new RuntimeException("Failed to fetch tags: HTTP " + resp.statusCode());
         }
         String tagsJson = resp.body();
-        cacheManager.saveCacheAtomically(remoteDb, tagsJson);
-        Minecraft.getInstance().execute(this::reloadData);
+        DataManager updated = cacheManager.saveCacheAtomically(remoteDb, tagsJson);
+        Minecraft.getInstance().execute(() -> reloadData(updated));
       } catch (Exception e) {
         LOGGER.warn("Failed to apply online update", e);
         Minecraft.getInstance().execute(() ->
@@ -221,11 +228,9 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
     });
   }
 
-  private void reloadData() {
+  private void reloadData(DataManager updated) {
     try {
-      cacheManager.ensureCacheDir();
-      dataManager.loadLocal(cacheManager.getDatabasePath(),
-        cacheManager.getTagsPath());
+      dataManager = updated;
       screenState = new ScreenState(
         Arrays.asList(dataManager.getEntries()), dataManager.getTagRoot());
       boolean writable = cacheManager.schematicsDirIsWritable();
