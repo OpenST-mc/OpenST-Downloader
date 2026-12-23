@@ -1,0 +1,198 @@
+package org.openst.downloader.client.config;
+
+import java.io.IOException;
+import java.util.function.Consumer;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import org.openst.downloader.config.DownloaderConfig;
+import org.openst.downloader.config.DownloaderConfig.Values;
+
+public final class DownloaderSettingsScreen extends Screen {
+  private static final String OPTION = "text.config.openst-downloader.option.";
+  private static final String SETTINGS = "screen.openst_downloader.settings.";
+  private static final String[] FIELDS = {
+    "requestTimeout", "useCdn", "customDownloadBase", "downloadPath",
+    "proxyEnabled", "proxyType", "proxyHost", "proxyPort"
+  };
+
+  private final Screen parent;
+  private final DownloaderConfig config;
+  private final Component[] labels = new Component[FIELDS.length];
+  private final Component[] explanations = new Component[FIELDS.length];
+  private String requestTimeout, customDownloadBase, downloadPath;
+  private String proxyType, proxyHost, proxyPort;
+  private boolean useCdn, proxyEnabled;
+  private Component error;
+  private EditBox timeoutBox, portBox;
+  private int left, formWidth, labelWidth, top;
+
+  public DownloaderSettingsScreen(Screen parent, DownloaderConfig config) {
+    super(Component.translatable("text.config.openst-downloader.title"));
+    this.parent = parent;
+    this.config = config;
+    for (int row = 0; row < FIELDS.length; row++) {
+      labels[row] = Component.translatable(OPTION + FIELDS[row]);
+      explanations[row] = labels[row].copy().append("\n")
+        .append(Component.translatable(OPTION + FIELDS[row] + ".tooltip"));
+    }
+    setDraft(config.values());
+  }
+
+  private void setDraft(Values values) {
+    requestTimeout = Integer.toString(values.requestTimeout());
+    useCdn = values.useCdn();
+    customDownloadBase = values.customDownloadBase();
+    downloadPath = values.downloadPath();
+    proxyEnabled = values.proxyEnabled();
+    proxyType = values.proxyType();
+    proxyHost = values.proxyHost();
+    proxyPort = Integer.toString(values.proxyPort());
+  }
+
+  @Override
+  protected void init() {
+    formWidth = Math.min(540, width - 20);
+    left = (width - formWidth) / 2;
+    labelWidth = Math.min(180, (formWidth - 8) / 2);
+    top = Math.max(20, (height - 240) / 2 + 20);
+
+    // 草稿独立于控件保存，窗口缩放重建时也不丢失尚未通过校验的文本。
+    timeoutBox = text(0, requestTimeout, value -> requestTimeout = value);
+    toggle(1, useCdn, value -> useCdn = value);
+    text(2, customDownloadBase, value -> customDownloadBase = value);
+    text(3, downloadPath, value -> downloadPath = value);
+    toggle(4, proxyEnabled, value -> proxyEnabled = value);
+    // 旧配置的未知代理类型仍按 HTTP 使用；未操作此控件时保留原始值。
+    addRenderableWidget(CycleButton.<String>builder(Component::literal)
+      .withValues("HTTP", "SOCKS")
+      .withInitialValue("SOCKS".equalsIgnoreCase(proxyType) ? "SOCKS" : "HTTP")
+      .displayOnlyValue().withTooltip(value -> Tooltip.create(explanation(5)))
+      .create(inputX(), rowY(5), inputWidth(), 20, label(5),
+        (button, value) -> proxyType = value));
+    text(6, proxyHost, value -> proxyHost = value);
+    portBox = text(7, proxyPort, value -> proxyPort = value);
+
+    int buttonWidth = (formWidth - 8) / 3;
+    int buttonY = top + 194;
+    addRenderableWidget(Button.builder(Component.translatable(SETTINGS + "save"), b -> save())
+      .bounds(left, buttonY, buttonWidth, 20).build());
+    addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> onClose())
+      .bounds(left + buttonWidth + 4, buttonY, buttonWidth, 20).build());
+    addRenderableWidget(Button.builder(Component.translatable(SETTINGS + "defaults"), b -> {
+      setDraft(DownloaderConfig.defaults());
+      error = null;
+      rebuildWidgets();
+    }).bounds(left + 2 * (buttonWidth + 4), buttonY, buttonWidth, 20).build());
+  }
+
+  private EditBox text(int row, String value, Consumer<String> responder) {
+    EditBox box = new EditBox(font, inputX(), rowY(row), inputWidth(), 20, label(row));
+    // 原有长地址和路径不能被 EditBox 默认的 32 字符上限静默截断。
+    box.setMaxLength(Integer.MAX_VALUE);
+    box.setValue(value);
+    box.setResponder(responder);
+    box.setTooltip(Tooltip.create(explanation(row)));
+    return addRenderableWidget(box);
+  }
+
+  private CycleButton<Boolean> toggle(int row, boolean value, Consumer<Boolean> responder) {
+    return addRenderableWidget(CycleButton.booleanBuilder(
+        Component.translatable("text.config.openst-downloader.boolean.true"),
+        Component.translatable("text.config.openst-downloader.boolean.false"))
+      .withInitialValue(value).displayOnlyValue()
+      .withTooltip(next -> Tooltip.create(explanation(row)))
+      .create(inputX(), rowY(row), inputWidth(), 20, label(row),
+        (button, next) -> responder.accept(next)));
+  }
+
+  private int inputX() {
+    return left + labelWidth + 8;
+  }
+
+  private int inputWidth() {
+    return formWidth - labelWidth - 8;
+  }
+
+  private int rowY(int row) {
+    return top + row * 20;
+  }
+
+  private Component label(int row) {
+    return labels[row];
+  }
+
+  private Component explanation(int row) {
+    return explanations[row];
+  }
+
+  private Integer number(EditBox box, String field, int maximum) {
+    try {
+      int value = Integer.parseInt(box.getValue().strip());
+      if (value >= 1 && value <= maximum) return value;
+    } catch (NumberFormatException ignored) {
+      // 保留输入并指向具体字段，让用户直接修正而不是丢弃整个草稿。
+    }
+    error = Component.translatable(SETTINGS + "error." + field);
+    setInitialFocus(box);
+    box.moveCursorToEnd(false);
+    box.setHighlightPos(0);
+    triggerImmediateNarration(false);
+    return null;
+  }
+
+  private void save() {
+    Integer timeout = number(timeoutBox, "requestTimeout", 600);
+    if (timeout == null) return;
+    Integer port = number(portBox, "proxyPort", 65535);
+    if (port == null) return;
+    try {
+      config.save(new Values(timeout, useCdn, customDownloadBase, downloadPath,
+        proxyEnabled, proxyType, proxyHost, port));
+      onClose();
+    } catch (IOException exception) {
+      error = Component.translatable(SETTINGS + "error.save");
+      triggerImmediateNarration(false);
+    }
+  }
+
+  @Override
+  public Component getNarrationMessage() {
+    Component message = title.copy().append(". ")
+      .append(Component.translatable(SETTINGS + "restart"));
+    return error == null ? message : message.copy().append(". ").append(error);
+  }
+
+  @Override
+  public void onClose() {
+    minecraft.setScreen(parent);
+  }
+
+  @Override
+  public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    super.render(graphics, mouseX, mouseY, delta);
+    graphics.drawCenteredString(font, title, width / 2, top - 14, 0xFFFFFF);
+    for (int row = 0; row < FIELDS.length; row++) {
+      String text = label(row).getString();
+      if (font.width(text) > labelWidth) {
+        text = font.plainSubstrByWidth(text, labelWidth - font.width("...")) + "...";
+      }
+      graphics.drawString(font, text, left, rowY(row) + 6, 0xFFFFFF);
+      if (mouseX >= left && mouseX < inputX() - 4
+          && mouseY >= rowY(row) && mouseY < rowY(row) + 20) {
+        setTooltipForNextRenderPass(explanation(row));
+      }
+    }
+    graphics.drawWordWrap(font, Component.translatable(SETTINGS + "restart"),
+      left, top + 162, formWidth, 0xCCCCCC);
+    if (error != null) {
+      graphics.drawString(font, error, left, top + 183, 0xFF7777);
+    }
+  }
+}
