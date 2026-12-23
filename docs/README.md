@@ -1,6 +1,6 @@
 # OpenST Downloader — 设计文档
 
-将 [OpenST 档案馆](https://github.com/OpenST-mc/website) 集成进 Minecraft 的纯客户端 Fabric 模组，支持浏览、搜索与一键下载生电投影文件（`.litematic`）至 `schematics/OpenST/`。
+将 [OpenST 档案馆](https://github.com/OpenST-mc/archive) 集成进 Minecraft 的纯客户端 Fabric 模组，支持浏览、搜索与一键下载生电投影文件（`.litematic`）至 `schematics/OpenST/`。文件直接从 archive 或其 CDN 下载，不依赖官网的浏览器下载接口。
 
 ---
 
@@ -9,26 +9,38 @@
 | 项 | 说明 |
 |---|---|
 | Minecraft | 1.21 |
-| 加载器 | Fabric Loader 0.19.3 |
+| 加载器 | Fabric Loader 0.15.11 |
 | 映射 | Mojang Official (mojmap) |
 | 运行时 | Java 21 |
 | 前置依赖 | Fabric API |
-| UI 框架 | [owo-lib](https://docs.wispforest.io/owo/ui/) |
+| UI | Minecraft 原生 `Screen`、`EditBox`、`Button`、`CycleButton` |
 | 网络请求 | Java 内置 `java.net.http.HttpClient`（Java 11+），全异步 |
 | 线程模型 | 所有网络与文件 I/O 在独立线程池执行，UI 更新通过 `MinecraftClient.execute()` 回主线程 |
 | 图片解码 | [webp-imageio](https://github.com/nintha/webp-imageio) 运行时 WebP → BufferedImage |
 | 图片解码 | [webp-imageio](https://github.com/nintha/webp-imageio) 运行时 WebP → BufferedImage |
-| 配置 | [owo-config](https://docs.wispforest.io/owo/config/) 注解驱动，自动生成 GUI 配置界面 |
-| i18n | 暂不实施，代码预留国际化扩展点 |
-| ModMenu | 兼容集成（owo-config 自动注册配置入口） |
+| 配置 | Minecraft 自带 Gson，保留既有 `.json5` 配置文件 |
+| i18n | 中文、英文语言文件 |
+| ModMenu | 可选，通过原生设置界面工厂接入；不随 mod 捆绑或强制安装 |
 
 ---
 
 ## 项目结构
 
 ```
-src/main/     → 公共代码（数据模型、工具类）
-src/client/   → 客户端专属（UI、下载、缓存、纹理渲染）
+src/main/java/org/openst/downloader/
+  archive/        元数据、稿件模型和标签树
+  config/         配置持久化与网络选项
+  util/           跨模块摘要工具
+src/client/java/org/openst/downloader/client/
+  archive/        浏览界面、筛选状态与元数据缓存
+  config/         原生设置界面
+  download/       下载任务与原子保存
+    litematic/    存储协议还原与 Precomp 工具
+  integration/    可选 Mod Menu 接入
+  markdown/       Markdown 解析与排版
+  network/        归档文件和媒体 URL
+  preview/        图片下载、解码、纹理缓存与布局
+src/contractTest/  按对应功能分包的契约测试与样例
 ```
 
 ---
@@ -40,7 +52,7 @@ src/client/   → 客户端专属（UI、下载、缓存、纹理渲染）
 │  Minecraft 客户端                            │
 │  ┌──────────┐  ┌──────────┐  ┌────────────┐ │
 │  │  GUI 层  │  │ 数据层   │  │  下载层     │ │
-│  │ (owo-ui) │  │(database)│  │(HttpClient) │ │
+│  │ (Screen) │  │(database)│  │(HttpClient) │ │
 │  └────┬─────┘  └────┬─────┘  └──────┬─────┘ │
 │       │             │              │         │
 │       ▼             ▼              ▼         │
@@ -62,11 +74,12 @@ src/client/   → 客户端专属（UI、下载、缓存、纹理渲染）
 
 | 来源 | 路径 | 用途 |
 |---|---|---|
-| 种子数据 | jar 内 `resources/assets/openst_downloader/data/` | 首次启动无缓存时使用，复制到 `config/openst_downloader/` |
-| 本地缓存 | `config/openst_downloader/database.json` | 离线使用，启动时加载 |
-| 在线实时 | GitHub Raw | 在线更新源 |
+| 种子数据 | jar 内 `resources/assets/openst_downloader/archive/` | 首次启动无缓存时使用，复制到 `config/openst_downloader/archive-v2/` |
+| 本地缓存 | `config/openst_downloader/archive-v2/database.json`、`tags.json` | 离线使用，启动时加载；与旧版缓存隔离 |
+| 在线数据库 | `https://raw.githubusercontent.com/OpenST-mc/archive/main/data/release.json` | 在线更新源 |
+| 在线标签 | `https://raw.githubusercontent.com/OpenST-mc/archive/main/scripts/config.snapshot.json` | `TAG_CONFIG` 标签快照 |
 
-> `database.json` 和 `tags.json` 均打包在 jar 内作为种子数据，确保离线首次启动也可正常浏览。
+> `database.json` 和 `tags.json` 均打包在 jar 内作为种子数据，确保离线首次启动也可正常浏览。两份种子固定取自 archive 同一提交 [`320382e08ee11fdee3d88142a30bd41a3674037d`](https://github.com/OpenST-mc/archive/commit/320382e08ee11fdee3d88142a30bd41a3674037d)，由 GitHub commit API 解析提交后获取：[数据库原文](https://raw.githubusercontent.com/OpenST-mc/archive/320382e08ee11fdee3d88142a30bd41a3674037d/data/release.json)、[标签原文](https://raw.githubusercontent.com/OpenST-mc/archive/320382e08ee11fdee3d88142a30bd41a3674037d/scripts/config.snapshot.json)。数据库仅调整 JSON 排版，不改动上游内容。
 
 ### 版本比对策略
 
@@ -82,37 +95,40 @@ src/client/   → 客户端专属（UI、下载、缓存、纹理渲染）
 ### URL 构造
 
 ```
-默认 CDN:
-https://cdn.openstmc.com/https:/raw.githubusercontent.com/OpenST-mc/website/main/archive/archive/
+仓库根地址（媒体与所有归档文件）:
+https://raw.githubusercontent.com/OpenST-mc/archive/main/
 
-可选直连:
-https://raw.githubusercontent.com/OpenST-mc/website/main/archive/archive/
+媒体路径:
+{repository_root}/{preview 去除 /content/ 前缀后的路径}
 
-拼接规则:
-{base_url}/{机器id}/{filename}
+归档文件路径（.litematic、ZIP、RAR）:
+{repository_root}/{folderPath}/{filename}
 ```
+
+GitHub Raw 中的 `.litematic` 可能是 `OSTLTM01` 存储格式，不能直接保存为可用投影。
+客户端按官方[存储协议](https://github.com/OpenST-mc/archive/blob/main/docs/litematic-storage.md)
+在本机还原，并核对原始长度与 SHA-256；原始 gzip 与世界 ZIP 保持逐字节不变。
+
+首次遇到存储格式时，从[官方发布包](https://github.com/schnaader/precomp-cpp/releases/tag/v0.4.7)
+安装固定版本 Precomp 0.4.7，校验发布包及平台可执行文件的 SHA-256，
+缓存在 `config/openst_downloader/tools/`。支持 Windows/Linux x64，不需要 Go。
+工具以独立进程还原，不启动 HTTP 服务端；原生还原受超时及取消控制。
+普通原始文件不会触发工具安装。mod 不捆绑 Precomp 可执行文件。
+上游可执行文件仍标注 ALPHA，只处理可信档案来源，不作为任意上传文件的解码服务。
 
 ### 配置文件
 
-使用 **owo-config**（owo-lib 自带注解配置系统），提供游戏内 GUI 配置界面，自动集成 ModMenu。
+配置保存在 `config/openst-downloader.json5`，使用 Minecraft 自带 Gson 读写，
+不再依赖 owo-lib 或其他必装配置库。已有文件及代理、路径等选项继续读取，无需手动迁移。
 
-配置类示例结构：
-
-```java
-@Config(name = "openst-downloader", wrapperName = "OpenSTDownloaderConfig")
-public class OpenSTConfig {
-    @RangeConstraint(min = 1, max = 600)
-    public int requestTimeout = 60;
-    
-    public String downloadBaseUrl = "https://cdn.openstmc.com/...";
-    public String databaseUrl = "https://raw.githubusercontent.com/.../database.json";
-    public String tagsUrl = "https://raw.githubusercontent.com/.../tags.json";
-}
-```
-
-- 自动序列化为 `config/openst-downloader.json`。
-- 选项通过 owo-ui 自动生成配置界面，无需手动编辑 JSON。
+- 档案馆右上角齿轮打开 Minecraft 原生设置界面；安装 Mod Menu 时也可从其配置入口打开。
+- 保存前修改仅保留在界面草稿中；取消或 ESC 不写入文件，恢复默认也需保存后才生效。
+- 请求超时范围为 1–600 秒，代理端口为 1–65535，非法输入会提示对应字段。
+- 配置保存成功后才替换当前值；读取损坏的已有文件时不会直接覆盖它。
+- 网络客户端及下载目录在启动时创建，修改相关选项后应重启游戏。
 - 默认可使用 CDN 代理，用户可在 GUI 内改为直连或自定义地址。
+- `customDownloadBase` 是媒体和所有归档文件的仓库根目录镜像，不是数据库地址；镜像应保留仓库相对路径。
+- 不再使用 `downloadApiUrl`；存储格式的投影在客户端还原。
 
 ### 下载目录
 
@@ -129,10 +145,11 @@ public class OpenSTConfig {
 
 ### 下载质量控制
 
-- **传输校验**：下载完成后比对 `Content-Length` 与实际字节数，不一致则自动重试（最多 3 次）。
-- **格式校验**：`.litematic` 文件实质为 ZIP 内含 NBT 数据，通过 `ZipInputStream` 尝试读取，能正常打开即为有效。`.zip` 文件同理。
-- **并发限制**：最多同时 10 个文件并行下载（文件体积小，无需断点续传）。
-- **原子写入**：先写入临时文件（`.tmp`），完成后 `rename` 到目标路径，避免下载中断留下残缺文件。
+- **传输校验**：比对 `Content-Length` 与实际字节数；传输错误及服务端暂时错误最多尝试 3 次，HTTP 429 等限流或拒绝响应不盲目重复请求。
+- **还原与格式校验**：识别 `OSTLTM01`，核对存储头的原始长度与摘要后再运行还原工具；原始及存储投影上限 128 MiB。最终仅接受 gzip 投影、世界 ZIP 例外及匹配扩展名的 ZIP/RAR。
+- **内容校验**：数据库提供的 `sha256` 对应原始下载字节，下载完成后应据此校验。
+- **并发限制**：最多同时 10 个文件并行下载，原生还原限制并发以控制内存。
+- **原子写入**：每个任务使用独立临时文件，还原与校验完成后才原子替换目标；取消或失败时清理临时文件并保留已有原件。
 
 ### 权限处理
 
@@ -141,7 +158,7 @@ public class OpenSTConfig {
 
 ---
 
-## 三、GUI 设计（owo-lib）
+## 三、GUI 设计（Minecraft 原生）
 
 ### 主界面布局
 
@@ -180,9 +197,11 @@ public class OpenSTConfig {
 
 ### 预览图
 
-- 来源：`preview` 字段为相对路径，拼接 CDN 基础 URL 获取。
-- 格式：WebP → 客户端引入 `webp-imageio` 库运行时解码为 `NativeImage`/纹理（CDN 不提供 PNG 转换）。
-- 加载策略：懒加载（滚到可视区域才请求），本地磁盘缓存避免重复下载。
+- 默认优先加载 `original` 原图，缺省时使用 `display` 或 `preview`，不默认选择缩略图。
+- 支持 PNG/JPEG 及 WebP，保留原始比例和分辨率，不再强制压成 256×256。
+- 图片部分滚出详情区域时由裁剪显示剩余部分，不再整张隐藏；加载占位高度保持稳定。
+- 相同地址的加载请求合并，纹理在渲染线程发布。切换设置或确认对话框时保留缓存，
+  退出客户端时释放；缓存有容量上限，避免原图无限占用显存。
 
 ### GUI 入口
 
@@ -203,7 +222,8 @@ public class OpenSTConfig {
 
 ### 实现策略
 
-- 客户端全量过滤（数据量约 70 条，不需要后端搜索）。
+- 客户端全量过滤（当前种子数据 94 条，不需要后端搜索）。
+- 版本筛选从数据库 `tags` 中的实际版本值补充生成；上游 `TAG_CONFIG` 快照不包含独立的版本分类。
 - 去抖动输入：搜索框输入后 300ms 无新输入才触发过滤。
 
 ---
@@ -212,37 +232,48 @@ public class OpenSTConfig {
 
 ### database.json
 
+文件根节点是数组，条目示例（省略其他上游字段）：
+
 ```json
-{
-  "id": "机器唯一标识（中文）",
-  "name": "显示名称",
-  "author": "作者",
-  "tags": ["标签", "用于筛选"],
-  "description": "Markdown 格式详细说明",
-  "preview": "预览图相对路径 /archive/archive/...",
-  "filename": "下载文件名",
-  "sub_id": "提交编号（唯一）"
-}
+[
+  {
+    "id": "sub-1782403150143",
+    "name": "[1.19+]1wt自适应堆分整流",
+    "author": "慕斯丶白",
+    "tags": ["堆分整流器", "整流器", "1.19+"],
+    "description": "Markdown 格式详细说明",
+    "category": "其他杂物/整流器/堆分整流器",
+    "preview": "/content/其他杂物/整流器/堆分整流器/[1.19+]1wt自适应堆分整流/preview.webp",
+    "filename": "1wt自适应堆分整流V2.rar",
+    "folderPath": "其他杂物/整流器/堆分整流器/[1.19+]1wt自适应堆分整流",
+    "sha256": "adcf48cd65abc007d741060885b32682944d7950f08a313bfeb54264278873fe"
+  }
+]
 ```
 
-> 当前共约 70 条记录。
+> 当前种子共 94 条记录。`id` 是稳定的 `sub-*` 标识，不是显示名称或目录名；旧 `sub_id` 已废弃。`folderPath` 是显式的仓库相对目录，不能由 `id` 推导。`category` 表示分类层级；分类名称本身也可能包含 `/`（如 `逻辑/传输`），筛选应结合标签树和条目标签，而非盲目按 `/` 拆分。
 
 ### tags.json
 
-多层级标签树，顶层分类包括：
+保留上游快照包装结构：根对象包含 `_comment` 与 `TAG_CONFIG`，实际多层级标签树位于 `TAG_CONFIG`，不要把包装字段当作分类。顶层分类包括：
 - 非编码存储科技（全物品单片、大宗仓库、不可堆叠相关、多物品相关）
 - 潜影盒处理（打包机、拆包机、展示、分类、分盒器、合并器等）
 - 编码存储科技（编码单片、编码大宗、逻辑/传输、编码器、解码器）
 - 其他杂物（仓库成品、进阶组件、整流器、分流器、地狱门加载器等）
-- 生产/合成
-- 版本（1.21.x、1.20.x、1.19+、1.17+、1.16+）
+- 生产合成
+
+版本不在快照树中，需从数据库条目的版本标签补充（如 `1.19+`、`1.16+`）；不得因标签配置缺少版本节点而丢失版本筛选。
 
 ---
 
 ## 六、简介渲染
 
-- `description` 字段为 Markdown 格式（标题 `###`、列表 `-`、粗体 `**text**`、链接等）。
-- 自研简易 Markdown → `TextComponent` 转换器，保留基础格式（标题、无序列表、粗体、链接、段落）。
+- 使用 [CommonMark Java](https://github.com/commonmark/commonmark-java) 解析简介，
+  支持标题、段落、引用、嵌套有序/无序列表、任务列表、粗体、斜体、删除线、行内及围栏代码。
+- 支持图片、保留图片前后说明文字、链接及引用链接、分隔线和 GFM 表格；
+  表格按详情宽度换行并保留列对齐，文字链接可通过原版确认界面打开。
+- 图片相对路径基于稿件目录解析，仅允许 HTTP(S) 网络资源；HTML 作为普通文本显示。
+- 内容高度与实际绘制使用同一份排版结果，避免滚动范围和显示内容不一致。
 
 ---
 
@@ -253,7 +284,7 @@ public class OpenSTConfig {
 - [ ] 搜索：关键词模糊匹配 + 标签筛选
 - [ ] 详情面板：预览图（WebP→纹理）+ Markdown 简介 + 下载按钮
 - [ ] 快捷键：默认 `M` 后按 `A`（可自定义），弹窗警告网络错误
-- [ ] 下载校验：`Content-Length` 比对 + `ZipInputStream` 格式校验 + 最多 3 次重试
+- [ ] 下载校验：`Content-Length` 比对 + 原始文件 SHA-256 与 gzip/ZIP/RAR 格式校验 + 最多 3 次重试
 - [ ] 并发下载：最多 10 个并行，原子写入（`.tmp` → `rename`）
 - [ ] 权限检查：启动时校验 `schematics/OpenST/` 可写性
 - [ ] 反馈按钮：详情面板占位，URL 留空待定
@@ -261,6 +292,9 @@ public class OpenSTConfig {
 ---
 
 ## 八、构建 & 运行
+
+Gradle 使用 Java 21 工具链编译及启动游戏，缺少本地 JDK 时会自动下载到 Gradle 缓存。
+`sourceCompatibility` 只约束字节码，不能代替启动 JVM 的工具链配置。
 
 ```powershell
 .\gradlew build      # 构建
