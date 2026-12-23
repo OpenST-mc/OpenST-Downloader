@@ -114,19 +114,31 @@ final class PreviewDecoder {
 
   private static synchronized Path decoderExecutable() throws IOException {
     if (executable != null) return executable;
-    if (!System.getProperty("os.name", "").startsWith("Windows")) {
-      throw new IOException("Bundled WebP decoder requires Windows");
-    }
-    Path path = Files.createTempFile("openst-dwebp-", ".exe");
+    boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+    String resource = decoderResource();
+    Path path = Files.createTempFile("openst-dwebp-", windows ? ".exe" : "");
     try (InputStream input = PreviewDecoder.class.getResourceAsStream(
-        "/assets/openst_downloader/natives/dwebp.exe")) {
+        "/assets/openst_downloader/natives/" + resource)) {
       if (input == null) throw new IOException("Bundled WebP decoder missing");
       Files.copy(input, path, StandardCopyOption.REPLACE_EXISTING);
+      if (!windows && !path.toFile().setExecutable(true, true)) {
+        throw new IOException("Could not make bundled WebP decoder executable");
+      }
       path.toFile().deleteOnExit();
       executable = path;
       return path;
     } finally {
       if (executable == null) Files.deleteIfExists(path);
     }
+  }
+
+  private static String decoderResource() throws IOException {
+    String os = System.getProperty("os.name", "");
+    String arch = System.getProperty("os.arch", "");
+    if (os.startsWith("Windows")) return "dwebp.exe";
+    if (os.equals("Linux") && (arch.equals("amd64") || arch.equals("x86_64"))) {
+      return "dwebp-linux-x86_64";
+    }
+    throw new IOException("Bundled WebP decoder requires Windows or Linux x64");
   }
 }

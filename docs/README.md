@@ -16,8 +16,7 @@
 | UI | Minecraft 原生 `Screen`、`EditBox`、`Button`、`CycleButton` |
 | 网络请求 | Java 内置 `java.net.http.HttpClient`（Java 11+），全异步 |
 | 线程模型 | 所有网络与文件 I/O 在独立线程池执行，UI 更新通过 `MinecraftClient.execute()` 回主线程 |
-| 图片解码 | [webp-imageio](https://github.com/nintha/webp-imageio) 运行时 WebP → BufferedImage |
-| 图片解码 | [webp-imageio](https://github.com/nintha/webp-imageio) 运行时 WebP → BufferedImage |
+| 图片解码 | 官方 libwebp 1.3.2 `dwebp`，支持 Windows/Linux x64 |
 | 配置 | Minecraft 自带 Gson，保留既有 `.json5` 配置文件 |
 | i18n | 中文、英文语言文件 |
 | ModMenu | 可选，通过原生设置界面工厂接入；不随 mod 捆绑或强制安装 |
@@ -199,6 +198,9 @@ GitHub Raw 中的 `.litematic` 可能是 `OSTLTM01` 存储格式，不能直接�
 
 - 默认优先加载 `original` 原图，缺省时使用 `display` 或 `preview`，不默认选择缩略图。
 - 支持 PNG/JPEG 及 WebP，保留原始比例和分辨率，不再强制压成 256×256。
+- WebP 使用随 mod 打包的官方 `dwebp`，支持 Windows/Linux x64，不需安装系统工具。
+  Linux 工具与现有 Windows 版本同为 libwebp 1.3.2，来自
+  [Google 官方发行包](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2-linux-x86-64.tar.gz)。
 - 图片部分滚出详情区域时由裁剪显示剩余部分，不再整张隐藏；加载占位高度保持稳定。
 - 相同地址的加载请求合并，纹理在渲染线程发布。切换设置或确认对话框时保留缓存，
   退出客户端时释放；缓存有容量上限，避免原图无限占用显存。
