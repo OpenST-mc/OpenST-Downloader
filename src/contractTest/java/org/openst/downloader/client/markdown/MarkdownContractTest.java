@@ -24,6 +24,9 @@ import org.openst.downloader.client.markdown.MarkdownRenderer.MdBlock.TextBlock;
 
 public final class MarkdownContractTest {
   public static void main(String[] args) throws Exception {
+    // 保留解析的五秒截止时间，但不把 Minecraft 聊天组件和解析器类初始化算进去。
+    Class.forName(MarkdownRenderer.class.getName());
+    Component.literal("").getString();
     var worker = Executors.newSingleThreadExecutor(task -> {
       Thread thread = new Thread(task, "markdown-contract");
       thread.setDaemon(true);
