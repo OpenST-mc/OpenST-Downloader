@@ -1,3 +1,6 @@
+import net.fabricmc.loom.task.RemapJarTask
+import net.fabricmc.loom.task.prod.ClientProductionRunTask
+
 plugins {
   id 'net.fabricmc.fabric-loom-remap' apply false
   id 'net.fabricmc.fabric-loom' apply false
@@ -277,6 +280,19 @@ if (unobfuscated) {
     outputs.files tasks.named('sourcesJar').flatMap { it.archiveFile }
   }
 }
+
+// 应用脚本不继承 plugins DSL 的类路径，任务类型必须由当前项目提供。
+abstract class UniversalSmokeRun extends ClientProductionRunTask {
+  @Override @org.gradle.api.tasks.Input
+  public abstract org.gradle.api.provider.Property<String> getAssetsIndex()
+
+  @Override @org.gradle.api.tasks.InputFiles
+  @org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.ABSOLUTE)
+  public abstract org.gradle.api.file.DirectoryProperty getAssetsDir()
+}
+
+ext.universalSmokeTaskType = UniversalSmokeRun
+ext.universalRemapTaskType = RemapJarTask
 
 apply from: rootProject.file('gradle/client-smoke.gradle')
 apply from: rootProject.file('gradle/dependency-profile-contract.gradle')

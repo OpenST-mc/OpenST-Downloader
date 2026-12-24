@@ -1,0 +1,27 @@
+import groovy.json.JsonSlurper
+import java.util.zip.ZipFile
+
+ext.prepareIsolatedClientSmoke = { File directory, File result, File failure ->
+  delete result, failure
+  directory.mkdirs()
+  def dataVersion = loom.minecraftProvider.minecraftJars.findResult { path ->
+    new ZipFile(path.toFile()).withCloseable { jar ->
+      def entry = jar.getEntry('version.json')
+      entry == null ? null : jar.getInputStream(entry).withCloseable { stream ->
+        new JsonSlurper().parse(stream).world_version
+      }
+    }
+  }
+  if (dataVersion == null) {
+    throw new GradleException('Minecraft jar did not provide its options data version')
+  }
+  // 格式版本阻止历史迁移覆盖烟测设置；隔离目录不读取用户的世界与选项。
+  def options = "version:${dataVersion}\nguiScale:1\n" +
+    'fullscreen:false\nonboardAccessibility:false\n' +
+    'pauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\n' +
+    'soundCategory_master:0.0\nsoundCategory_music:0.0\n'
+  if (sc.current.parsed.matches('>=26.2')) {
+    options += 'preferredGraphicsBackend:"vulkan"\n'
+  }
+  new File(directory, 'options.txt').setText(options, 'UTF-8')
+}

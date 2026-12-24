@@ -1,7 +1,7 @@
-import groovy.json.JsonSlurper
-import java.util.zip.ZipFile
 import java.time.Duration
 import java.util.UUID
+
+apply from: rootProject.file('gradle/smoke-support.gradle')
 
 // 测试 mod 只经 fabric.addMods 注入，不能混入正式发布 jar 或普通客户端运行。
 def smokeVersion = sc.current.version
@@ -66,30 +66,8 @@ def smokeClient = tasks.named('runClientSmoke') {
   timeout = Duration.ofSeconds(135)
   outputs.upToDateWhen { false }
   doFirst {
-    delete smokeResult.get().asFile, smokeFailure.get().asFile
-    def directory = smokeRun.get().asFile
-    directory.mkdirs()
-    // 每次重置隔离窗口设置；不读取或修改用户 run/ 下的 options、世界及配置。
-    def dataVersion = loom.minecraftProvider.minecraftJars.findResult { path ->
-      new ZipFile(path.toFile()).withCloseable { jar ->
-        def entry = jar.getEntry('version.json')
-        entry == null ? null : jar.getInputStream(entry).withCloseable { stream ->
-          new JsonSlurper().parse(stream).world_version
-        }
-      }
-    }
-    if (dataVersion == null) {
-      throw new GradleException('Minecraft jar did not provide its options data version')
-    }
-    // 缺失格式版本会执行历史迁移，其中 26.2 会强制将图形后端重置为默认值。
-    def options = "version:${dataVersion}\nguiScale:1\n" +
-      'fullscreen:false\nonboardAccessibility:false\n' +
-      'pauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\n' +
-      'soundCategory_master:0.0\nsoundCategory_music:0.0\n'
-    if (sc.current.parsed.matches('>=26.2')) {
-      options += 'preferredGraphicsBackend:"vulkan"\n'
-    }
-    new File(directory, 'options.txt').setText(options, 'UTF-8')
+    prepareIsolatedClientSmoke(smokeRun.get().asFile,
+      smokeResult.get().asFile, smokeFailure.get().asFile)
   }
   doLast {
     def failure = smokeFailure.get().asFile
@@ -117,3 +95,5 @@ tasks.register('clientSmokeTest') {
 }
 
 apply from: rootProject.file('gradle/client-smoke-assets.gradle')
+
+apply from: rootProject.file('gradle/universal-smoke.gradle')

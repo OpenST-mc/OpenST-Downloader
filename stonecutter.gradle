@@ -5,12 +5,16 @@ plugins {
 // 构建只生成副本，防止切换目标时改写共享源码和其他任务的条件分支。
 stonecutter.active null
 
+apply from: rootProject.file('gradle/universal.gradle')
+
 def selectedVersion = providers.gradleProperty('mcVersion').orElse('1.21').get()
 def forwardedTasks = [
   'build', 'assemble', 'check', 'clean', 'jar', 'sourcesJar', 'remapJar', 'remapSourcesJar',
-  'runClient', 'runServer', 'clientSmokeTest', 'genSources',
+  'runClient', 'runServer', 'clientSmokeTest', 'universalClientSmokeTest',
+  'runUniversalClientSmoke', 'remapClientSmokeJar', 'genSources',
   'classes', 'clientClasses', 'contractTestClasses',
-  'codeCheck', 'portableCheck', 'archiveContractTest', 'configContractTest',
+  'codeCheck', 'portableCheck', 'dependencyProfileContractTest',
+  'archiveContractTest', 'configContractTest',
   'networkContractTest', 'prepareLitematicNative', 'precompInstallContractTest',
   'litematicStorageContractTest', 'downloadContractTest', 'previewContractTest',
   'previewLifecycleContractTest', 'imageSecurityContractTest', 'pinnedImageTlsContractTest',

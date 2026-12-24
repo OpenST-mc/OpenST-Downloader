@@ -15,28 +15,47 @@ For setup instructions, please see the [Fabric Documentation page](https://docs.
 | 1.20.5–1.21.11 | 21 |
 | 26.1–26.4.1 | 25 |
 
-构建使用 JDK 25；Gradle toolchain 按目标版本选择编译和运行的 JDK。
-每个 Minecraft 版本单独生成 jar，不应将其他游戏版本的 jar 混用。
+用户只需安装一个 `openst_downloader-<版本>.jar`。包内的适配模块由 Fabric 根据
+Minecraft 和 Java 版本选择，不会在 Java 17 上加载 Java 25 的模块；不捆绑游戏、
+Fabric Loader 或 Fabric API。升级时移除旧版 OpenST jar，不能与旧版单目标包同时安装。
+
+Loader/API 的构建版本和最低运行版本分开记录。最低版本来自官方分发包的依赖、
+实际使用的 API 及 Mixin/ASM 的 Java 支持；不再要求所有游戏都使用 Loader 0.20.1。
+不支持的 Minecraft 版本仍明确拒绝加载，不使用任意版本通配符。
 
 ## 构建与回归
 
-默认目标为 1.21；指定 `mcVersion` 切换目标，参数加引号以兼容 PowerShell：
+构建需要 JDK 25 和 Python 3.11+；游戏与编译 JVM 由 Gradle toolchain 选择。
+以下命令逐目标以最低依赖构建，再原子组装通用包，无需手工运行 31 次：
+
+```shell
+python .github/scripts/universal-jar.py build
+```
+
+正式产物位于 `build/libs/openst_downloader-<版本>.jar`。已有全部内部适配包时，
+可运行 `./gradlew assembleUniversal` 仅重新组装。
+
+单目标开发默认使用较新依赖；`minimum` 与 `current` 选择依赖边界，参数加引号以兼容
+PowerShell：
 
 ```shell
 ./gradlew "-PmcVersion=1.19.2" build
 ./gradlew "-PmcVersion=26.4.1" runClient
-./gradlew "-PmcVersion=1.21" clientSmokeTest
+./gradlew "-PmcVersion=1.21" "-PdependencyProfile=minimum" dependencyProfileContractTest
+./gradlew "-PmcVersion=1.21" "-PdependencyProfile=minimum" universalClientSmokeTest
+./gradlew "-PmcVersion=1.21" "-PdependencyProfile=current" universalClientSmokeTest
 ```
 
-- 正式产物位于 `build/versions/<Minecraft>/libs/`，文件名包含 `+mc<Minecraft>`。
+- `build/versions/<Minecraft>/libs/` 下的 `+mc` jar 是内部组装输入，不作为正式下载分发。
 - macOS 使用 `portableCheck remapJar`，不运行没有官方 macOS 工具的 Precomp 原生还原契约。
-- `codeCheck` 检查全部 Java 源集；CI 对 31 个版本构建并启动真实客户端，
-  同时在 Java 17/21/25 代表版本上运行 Windows、Linux、macOS Intel/ARM 共享回归。
-- `clientSmokeTest` 使用隔离的游戏目录和非音频资源、本地 HTTP 数据 fixture，
-  不修改正常游戏配置或存档；测试 mod 不进入正式发布目录。
-- 烟测验证图片实际显示的像素、原生输入、设置保存/取消和纹理释放；
-  结果在 `build/versions/<Minecraft>/client-smoke.properties`，
-  截图在同版本的 `smoke-run/screenshots/`。
+- `codeCheck` 检查全部 Java 源集；CI 先以最低依赖构建全部目标，再使用同一个通用 jar，
+  对每个 Minecraft 的最低与较新 Loader/API 组合执行正式环境客户端烟测。
+- Windows、Linux、macOS Intel/ARM 仍在 Java 17/21/25 代表版本上执行共享回归。
+- `universalClientSmokeTest` 不把开发目录加入游戏 classpath，验证真实嵌套模块选择、
+  通用包摘要、实际 Loader/API、图片像素、原生输入、保存/取消与纹理释放。
+- 烟测仅使用隔离目录、非音频资源和本地 HTTP fixture，不修改用户配置或存档；
+  证明与截图在 `build/versions/<Minecraft>/universal-smoke/<依赖边界>/`。
+- `clientSmokeTest` 仍用于单目标开发验证，不能代替最终通用包的正式加载门禁。
 
 ## 自动发布
 
@@ -44,16 +63,16 @@ For setup instructions, please see the [Fabric Documentation page](https://docs.
 再推送对应的 `v<mod_version>` 标签，例如：
 
 ```shell
-git tag -a v1.0.1 -m "Release v1.0.1"
-git push origin v1.0.1
+git tag -a v1.1.0 -m "Release v1.1.0"
+git push origin v1.1.0
 ```
 
 - 标签必须与 `mod_version` 一致；普通分支提交和 PR 不会创建 Release。
-- 全部 Minecraft 版本构建、代码检查、客户端烟测及四平台共享回归成功后，
-  自动将每个版本的正式 jar 发布到同一个 GitHub Release。
+- 全部 Minecraft 构建、代码检查、通用包的双依赖边界正式烟测及四平台共享回归成功后，
+  GitHub Release 只发布经过验证的同一个通用 jar。
 - 任一目标缺失或文件为空都会阻止发布；不附带 sources、dev 或测试 mod。
 - 附件全部上传成功后才公开 Release，不覆盖已发布版本。
-- `v1.0.1-beta.1` 这类标签自动标记为预发布，不设为 Latest。
+- `v1.1.0-beta.1` 这类标签自动标记为预发布，不设为 Latest。
 - 使用 GitHub Actions 自带令牌，不需要额外配置发布密钥。
 
 ## 下载

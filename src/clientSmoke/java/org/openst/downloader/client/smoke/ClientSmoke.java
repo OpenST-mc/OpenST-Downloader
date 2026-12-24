@@ -250,6 +250,7 @@ public final class ClientSmoke implements ClientModInitializer {
       .getMetadata().getVersion().getFriendlyString();
     SmokeFixture.require(expected.equals(actual), "Wrong launched Minecraft: " + actual);
     observations.setProperty("minecraft", actual);
+    UniversalSmoke.verify(observations, actual);
     observations.setProperty("token", SmokeFixture.requiredProperty("openst.smoke.token"));
     observations.setProperty("java", System.getProperty("java.version"));
     observations.setProperty("customDownloadBase", DefaultConfig.customDownloadBase());

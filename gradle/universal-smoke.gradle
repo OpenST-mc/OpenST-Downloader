@@ -1,0 +1,104 @@
+import java.time.Duration
+import java.security.DigestInputStream
+import java.security.MessageDigest
+def minecraft = sc.current.version
+def profile = fabricRuntime.profile
+def directory = layout.buildDirectory.dir("universal-smoke/${profile}/smoke-run")
+def result = layout.buildDirectory.file("universal-smoke/${profile}/client-smoke.properties")
+def failure = layout.buildDirectory.file("universal-smoke/${profile}/client-smoke-failure.txt")
+def artifact = providers.gradleProperty('universalJar')
+  .orElse("build/libs/openst_downloader-${project.mod_version}.jar")
+  .map { rootProject.file(it) }
+def token = UUID.randomUUID().toString()
+def fixtureJar = tasks.named('clientSmokeJar')
+def productionFixture
+
+if (sc.current.parsed.matches('>=26.1')) {
+  productionFixture = fixtureJar.flatMap { it.archiveFile }
+  tasks.register('remapClientSmokeJar') {
+    dependsOn fixtureJar
+    outputs.file(productionFixture)
+  }
+} else {
+  def remapFixture = tasks.register('remapClientSmokeJar', universalRemapTaskType) {
+    dependsOn fixtureJar
+    inputFile.set(fixtureJar.flatMap { it.archiveFile })
+    archiveClassifier = 'client-smoke-production'
+    destinationDirectory = layout.buildDirectory.dir('client-smoke/production')
+    addNestedDependencies.set(false)
+    useMixinAP.set(false)
+    classpath.from(sourceSets.clientSmoke.compileClasspath,
+      sourceSets.main.output, sourceSets.client.output)
+  }
+  productionFixture = remapFixture.flatMap { it.archiveFile }
+}
+
+def api = configurations.create('universalSmokeFabricApi') {
+  canBeResolved = true
+  canBeConsumed = false
+  transitive = true
+}
+dependencies.add(api.name, "net.fabricmc.fabric-api:fabric-api:${fabricRuntime.api}")
+
+def run = tasks.register('runUniversalClientSmoke', universalSmokeTaskType) {
+  group = 'verification'
+  description = 'Runs the exact universal artifact in a production Fabric environment.'
+  // Loom 默认下载全部资源；替换显式依赖，只使用既有的无音频索引。
+  setDependsOn([tasks.named('prepareClientSmokeAssets'), tasks.named('remapClientSmokeJar')])
+  mods.setFrom(artifact, productionFixture, api)
+  runDir.set(directory)
+  assetsIndex.set("openst-smoke-${minecraft}")
+  assetsDir.set(rootProject.layout.buildDirectory.dir('client-smoke-assets'))
+  useXVFB.set(false)
+  timeout = Duration.ofSeconds(150)
+  programArgs.addAll('--version', minecraft, '--username', 'OpenSTSmoke', '--accessToken', '0',
+    '--width', '1280', '--height', '960')
+  jvmArgs.addAll('-Dfabric.development=false', '-Drenderpearl.vulkan.allowcpudevice=true',
+    "-Dopenst.smoke.minecraft=${minecraft}", "-Dopenst.smoke.token=${token}",
+    "-Dopenst.smoke.profile=${profile}", "-Dopenst.smoke.loader=${fabricRuntime.loader}",
+    "-Dopenst.smoke.fabricApi=${fabricRuntime.api}",
+    "-Dopenst.smoke.fabricApiId=${new groovy.json.JsonSlurper().parse(
+      rootProject.file('gradle/minecraft-targets.json')).targets[minecraft].fabricApiId}")
+  // 输入会在 doFirst 之前冻结，摘要与路径必须作为惰性输入提供。
+  jvmArgs.addAll(providers.provider {
+    def jar = artifact.get()
+    if (!jar.isFile()) {
+      throw new GradleException("Universal jar is missing: ${jar}; build the bundle first")
+    }
+    def digest = MessageDigest.getInstance('SHA-256')
+    jar.withInputStream { stream ->
+      new DigestInputStream(stream, digest).transferTo(OutputStream.nullOutputStream())
+    }
+    return ['-Dopenst.smoke.gameDir=' + directory.get().asFile.absolutePath,
+      '-Dopenst.smoke.result=' + result.get().asFile.absolutePath,
+      '-Dopenst.smoke.failure=' + failure.get().asFile.absolutePath,
+      '-Dopenst.smoke.universalJar=' + jar.absolutePath,
+      '-Dopenst.smoke.universalSha256=' + HexFormat.of().formatHex(digest.digest())]
+  })
+  doFirst {
+    prepareIsolatedClientSmoke(directory.get().asFile, result.get().asFile,
+      failure.get().asFile)
+  }
+  doLast {
+    if (failure.get().asFile.exists() || !result.get().asFile.isFile()) {
+      throw new GradleException("Universal client failed; see ${failure.get().asFile}")
+    }
+    def observed = new Properties()
+    result.get().asFile.withReader('UTF-8') { observed.load(it) }
+    if (observed.status != 'passed' || observed.minecraft != minecraft ||
+        observed.token != token || observed.universal != 'true' ||
+        observed.dependencyProfile != profile || observed.loader != fabricRuntime.loader ||
+        observed.fabricApi != fabricRuntime.api || observed.previewShutdown != 'true' ||
+        observed.settingsSaved != 'true' || observed.settingsCancelled != 'true' ||
+        observed.fixtureStopped != 'true') {
+      throw new GradleException("Incomplete universal client proof: ${result.get().asFile}")
+    }
+    logger.lifecycle("OPENST_UNIVERSAL_SMOKE_PASSED ${minecraft} ${profile}")
+  }
+}
+
+tasks.register('universalClientSmokeTest') {
+  group = 'verification'
+  description = 'Verifies installed universal jar selection and complete native UI lifecycle.'
+  dependsOn run
+}

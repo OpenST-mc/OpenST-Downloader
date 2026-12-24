@@ -1,0 +1,13 @@
+tasks.register('assembleUniversal', Exec) {
+  group = 'build'
+  description = 'Packages all existing target jars; use the Python build command to build them first.'
+  workingDir rootProject.projectDir
+  def releaseVersion = providers.gradleProperty('mod_version').get()
+  def outputJar = rootProject.layout.buildDirectory.file(
+    "libs/openst_downloader-${releaseVersion}.jar")
+  // 这里只打包已有产物，不能从持有项目锁的 Gradle 内再启动目标构建。
+  commandLine providers.gradleProperty('python').orElse('python').get(),
+    rootProject.file('.github/scripts/universal-jar.py').absolutePath,
+    'assemble', '--input', rootProject.file('build/versions').absolutePath,
+    '--output', outputJar.get().asFile.absolutePath
+}
