@@ -21,6 +21,11 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: test release asset selection and failure guards
+        run: node --test .github/scripts/release-assets.test.mjs
+      - name: validate release tag before building
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node .github/scripts/release-assets.mjs check-tag
       - name: generate matrices from gradle/minecraft-targets.json
         id: targets
         run: node .github/scripts/minecraft-matrix.mjs
@@ -156,3 +161,42 @@ jobs:
             build/versions/${{ matrix.target.mc }}/reports/
             build/versions/${{ matrix.target.mc }}/test-results/
           if-no-files-found: warn
+
+  release:
+    name: publish all Minecraft jars
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [matrix, compatibility, shared-regression]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: checkout verified release tag
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: download this run's verified Minecraft artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Artifacts-mc*-linux-x64
+          path: release-input
+          merge-multiple: false
+          digest-mismatch: error
+      - name: require every target's installable jar
+        id: assets
+        run: node .github/scripts/release-assets.mjs stage
+      - name: publish GitHub Release after all attachments upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ steps.assets.outputs.prerelease }}
+        shell: bash
+        run: |
+          flags=(--verify-tag --generate-notes --title "OpenST Downloader $RELEASE_TAG")
+          if [[ "$PRERELEASE" == "true" ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          # gh 先创建草稿并上传全部附件，成功后才公开；不覆盖已发布版本。
+          gh release create "$RELEASE_TAG" release-assets/*.jar "${flags[@]}"
