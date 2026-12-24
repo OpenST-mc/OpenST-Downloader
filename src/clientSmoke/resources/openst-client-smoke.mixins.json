@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "org.openst.downloader.client.smoke.mixin",
+  "compatibilityLevel": "${mixin_java}",
+  "client": [
+    "FixtureEndpointsMixin",
+    "ScreenRenderProbeMixin",
+    "PreviewShutdownProbeMixin",
+    "NativeCanvasDrawProbeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

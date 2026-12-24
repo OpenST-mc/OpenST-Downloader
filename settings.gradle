@@ -1,17 +1,39 @@
 pluginManagement {
-	repositories {
-		maven {
-			name = 'Fabric'
-			url = 'https://maven.fabricmc.net/'
-		}
-		mavenCentral()
-		gradlePluginPortal()
-	}
+  repositories {
+    maven {
+      name = 'Fabric'
+      url = 'https://maven.fabricmc.net/'
+    }
+    mavenCentral()
+    gradlePluginPortal()
+  }
+
+  def requestedVersion = providers.gradleProperty('mcVersion').orElse('1.21').get()
+  def matrix = new groovy.json.JsonSlurper().parse(file('gradle/minecraft-targets.json'))
+  def target = matrix.targets[requestedVersion]
+  if (target == null) {
+    throw new GradleException("Unsupported mcVersion '${requestedVersion}'. " +
+      "Choose one of: ${matrix.targets.keySet().join(', ')}")
+  }
+  plugins {
+    id 'net.fabricmc.fabric-loom-remap' version target.loom
+    id 'net.fabricmc.fabric-loom' version target.loom
+  }
 }
 
 plugins {
   id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+  id 'dev.kikugie.stonecutter' version '0.10.1'
 }
 
-// Should match your modid
 rootProject.name = 'openst_downloader'
+
+def requestedVersion = providers.gradleProperty('mcVersion').orElse('1.21').get()
+stonecutter {
+  kotlinController = false
+  centralScript = 'build.gradle'
+  // 每次只配置目标节点，避免单版本构建下载其余三十份游戏依赖。
+  create(getRootProject()) {
+    versions requestedVersion
+  }
+}

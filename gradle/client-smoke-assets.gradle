@@ -1,0 +1,95 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import org.gradle.process.CommandLineArgumentProvider
+
+// 界面烟测不需要音频；独立索引避免下载音乐，也不改写开发者的普通游戏资源。
+def smokeVersion = sc.current.version
+def assets = rootProject.layout.buildDirectory.dir('client-smoke-assets')
+def indexName = "openst-smoke-${smokeVersion}"
+def indexFile = assets.map { it.file("indexes/${indexName}.json") }
+def launcherFile = layout.buildDirectory.file('client-smoke/launch.cfg')
+def smokeClient = tasks.named('runClientSmoke')
+def indexMetadata = providers.provider { loom.minecraftProvider.versionInfo.assetIndex() }
+
+def prepareAssets = tasks.register('prepareClientSmokeAssets') {
+  inputs.property('indexSha1', indexMetadata.map { it.sha1() })
+  outputs.dir(assets)
+  doLast {
+    def directory = assets.get().asFile
+    def officialIndex = new File(directory, "indexes/${indexName}.official.json")
+    officialIndex.parentFile.mkdirs()
+    def metadata = indexMetadata.get()
+    loom.download(metadata.url()).sha1(metadata.sha1())
+      .downloadPath(officialIndex.toPath())
+    def index = new JsonSlurper().parse(officialIndex)
+    index.objects = index.objects.findAll { name, object ->
+      !name.startsWith('minecraft/sounds') && !name.endsWith('.ogg')
+    }
+    def pool = Executors.newFixedThreadPool(Math.min(Runtime.runtime.availableProcessors(), 8))
+    pool.withCloseable {
+      def downloads = index.objects.values().collect { object ->
+        def hash = object.hash
+        def file = new File(directory, "objects/${hash.substring(0, 2)}/${hash}")
+        pool.submit({
+          loom.download("https://resources.download.minecraft.net/${hash.substring(0, 2)}/${hash}")
+            .sha1(hash).downloadPath(file.toPath())
+        } as Callable)
+      }
+      downloads.each { it.get() }
+    }
+    indexFile.get().asFile.setText(JsonOutput.toJson(index), 'UTF-8')
+  }
+}
+
+// 原始下载器会取回整个音频库；只在本次执行真实烟测时使用上面的独立任务。
+tasks.matching { it.name == 'downloadAssets' }.configureEach {
+  onlyIf('Client smoke uses its isolated non-audio asset index') {
+    !gradle.taskGraph.hasTask(smokeClient.get())
+  }
+}
+
+def encodeLauncherPath = { String path ->
+  def encoded = new StringBuilder()
+  for (int i = 0; i < path.length(); i++) {
+    char c = path.charAt(i)
+    if (c == ' ' || c == '@' && i > 0 && path.charAt(i - 1) == '@') {
+      encoded.append(String.format(Locale.ROOT, '@@%04x', (int) c))
+    } else {
+      encoded.append(c)
+    }
+  }
+  encoded.toString()
+}
+
+smokeClient.configure {
+  dependsOn prepareAssets
+  jvmArgumentProviders.add({
+    ['-Dfabric.dli.config=' + encodeLauncherPath(launcherFile.get().asFile.absolutePath)]
+  } as CommandLineArgumentProvider)
+  doFirst {
+    def replacements = [
+      '--assetsDir': assets.get().asFile.absolutePath,
+      '--assetIndex': indexName
+    ]
+    def seen = replacements.collectEntries { key, value -> [(key): 0] }
+    String pending = null
+    def lines = loom.files.devLauncherConfig.readLines('UTF-8').collect { line ->
+      if (pending != null) {
+        def replacement = '\t' + replacements[pending]
+        seen[pending]++
+        pending = null
+        return replacement
+      }
+      if (replacements.containsKey(line.trim())) pending = line.trim()
+      line
+    }
+    if (pending != null || seen.values().any { it != 1 }) {
+      throw new GradleException('Unexpected Loom asset arguments in smoke launch configuration')
+    }
+    def file = launcherFile.get().asFile
+    file.parentFile.mkdirs()
+    file.setText(lines.join('\n') + '\n', 'UTF-8')
+  }
+}

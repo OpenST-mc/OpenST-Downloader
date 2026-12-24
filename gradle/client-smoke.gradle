@@ -1,0 +1,119 @@
+import groovy.json.JsonSlurper
+import java.util.zip.ZipFile
+import java.time.Duration
+import java.util.UUID
+
+// 测试 mod 只经 fabric.addMods 注入，不能混入正式发布 jar 或普通客户端运行。
+def smokeVersion = sc.current.version
+def smokeMatrix = new groovy.json.JsonSlurper().parse(
+  rootProject.file('gradle/minecraft-targets.json'))
+def smokeJava = smokeMatrix.targets[smokeVersion].java as int
+def smokeRun = layout.buildDirectory.dir('smoke-run')
+def smokeResult = layout.buildDirectory.file('client-smoke.properties')
+def smokeFailure = layout.buildDirectory.file('client-smoke-failure.txt')
+def smokeToken = UUID.randomUUID().toString()
+def observeSeconds = providers.gradleProperty('smokeObserveSeconds').orElse('0').map {
+  int seconds = Integer.parseInt(it)
+  if (seconds < 0 || seconds > 60) {
+    throw new GradleException('smokeObserveSeconds must be between 0 and 60')
+  }
+  seconds
+}
+
+sourceSets {
+  clientSmoke {
+    // Stonecutter 统一处理新增 sourceSet，测试条件分支也只写入生成副本。
+    compileClasspath += sourceSets.main.output + sourceSets.client.output
+    compileClasspath += sourceSets.client.compileClasspath
+    runtimeClasspath += output + compileClasspath + sourceSets.client.runtimeClasspath
+  }
+}
+
+def smokeJar = tasks.register('clientSmokeJar', Jar) {
+  dependsOn tasks.named('clientSmokeClasses')
+  archiveClassifier = 'client-smoke'
+  destinationDirectory = layout.buildDirectory.dir('client-smoke/mods')
+  from sourceSets.clientSmoke.output
+}
+
+// Loom 官方自定义 run 继承客户端，保留其原生库、资源和开发命名空间设置。
+// https://docs.fabricmc.net/develop/loom/options
+loom.runs {
+  clientSmoke {
+    inherit client
+    displayName = "Minecraft ${smokeVersion} client smoke"
+    sourceSet = sourceSets.client.name
+    runDirectory = smokeRun
+    generateRunConfig = false
+    programArguments.addAll('--width', '1280', '--height', '960')
+    systemProperties.put('fabric.addMods',
+      smokeJar.flatMap { it.archiveFile.locationOnly }.map { it.asFile.absolutePath })
+    systemProperties.put('openst.smoke.minecraft', smokeVersion)
+    systemProperties.put('openst.smoke.token', smokeToken)
+    systemProperties.put('openst.smoke.gameDir', smokeRun.map { it.asFile.absolutePath })
+    systemProperties.put('openst.smoke.result', smokeResult.map { it.asFile.absolutePath })
+    systemProperties.put('openst.smoke.failure', smokeFailure.map { it.asFile.absolutePath })
+    systemProperties.put('openst.smoke.observeSeconds', observeSeconds.map { it.toString() })
+  }
+}
+
+def smokeClient = tasks.named('runClientSmoke') {
+  dependsOn smokeJar
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(smokeJava)
+  }
+  // 游戏内逐 tick 的 120 秒期限外，再约束原生窗口初始化卡死的情况。
+  timeout = Duration.ofSeconds(135)
+  outputs.upToDateWhen { false }
+  doFirst {
+    delete smokeResult.get().asFile, smokeFailure.get().asFile
+    def directory = smokeRun.get().asFile
+    directory.mkdirs()
+    // 每次重置隔离窗口设置；不读取或修改用户 run/ 下的 options、世界及配置。
+    def dataVersion = loom.minecraftProvider.minecraftJars.findResult { path ->
+      new ZipFile(path.toFile()).withCloseable { jar ->
+        def entry = jar.getEntry('version.json')
+        entry == null ? null : jar.getInputStream(entry).withCloseable { stream ->
+          new JsonSlurper().parse(stream).world_version
+        }
+      }
+    }
+    if (dataVersion == null) {
+      throw new GradleException('Minecraft jar did not provide its options data version')
+    }
+    // 缺失格式版本会执行历史迁移，其中 26.2 会强制将图形后端重置为默认值。
+    def options = "version:${dataVersion}\nguiScale:1\n" +
+      'fullscreen:false\nonboardAccessibility:false\n' +
+      'pauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\n' +
+      'soundCategory_master:0.0\nsoundCategory_music:0.0\n'
+    if (sc.current.parsed.matches('>=26.2')) {
+      options += 'preferredGraphicsBackend:"vulkan"\n'
+    }
+    new File(directory, 'options.txt').setText(options, 'UTF-8')
+  }
+  doLast {
+    def failure = smokeFailure.get().asFile
+    def result = smokeResult.get().asFile
+    if (failure.exists() || !result.isFile()) {
+      throw new GradleException("Client smoke failed for ${smokeVersion}; see " +
+        "${failure}, ${smokeRun.get().asFile}/logs and crash-reports")
+    }
+    def observed = new Properties()
+    result.withReader('UTF-8') { observed.load(it) }
+    if (observed.status != 'passed' || observed.minecraft != smokeVersion ||
+        observed.token != smokeToken || observed.previewShutdown != 'true' ||
+        observed.settingsSaved != 'true' || observed.settingsCancelled != 'true' ||
+        observed.fixtureStopped != 'true') {
+      throw new GradleException("Incomplete or stale client smoke result: ${result}")
+    }
+    logger.lifecycle("OPENST_CLIENT_SMOKE_PASSED ${smokeVersion}: ${result}")
+  }
+}
+
+tasks.register('clientSmokeTest') {
+  group = 'verification'
+  description = 'Launches a real isolated Minecraft client and verifies rendered downloader UI.'
+  dependsOn smokeClient
+}
+
+apply from: rootProject.file('gradle/client-smoke-assets.gradle')

@@ -1,7 +1,7 @@
 {
 	"required": true,
 	"package": "org.openst.downloader.client.mixin",
-	"compatibilityLevel": "JAVA_21",
+	"compatibilityLevel": "${mixin_java}",
 	"client": [
 	],
 	"injectors": {

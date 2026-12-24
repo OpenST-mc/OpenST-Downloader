@@ -1,0 +1,40 @@
+plugins {
+  id 'dev.kikugie.stonecutter'
+}
+
+// 构建只生成副本，防止切换目标时改写共享源码和其他任务的条件分支。
+stonecutter.active null
+
+def selectedVersion = providers.gradleProperty('mcVersion').orElse('1.21').get()
+def forwardedTasks = [
+  'build', 'assemble', 'check', 'clean', 'jar', 'sourcesJar', 'remapJar', 'remapSourcesJar',
+  'runClient', 'runServer', 'clientSmokeTest', 'genSources',
+  'classes', 'clientClasses', 'contractTestClasses',
+  'codeCheck', 'portableCheck', 'archiveContractTest', 'configContractTest',
+  'networkContractTest', 'prepareLitematicNative', 'precompInstallContractTest',
+  'litematicStorageContractTest', 'downloadContractTest', 'previewContractTest',
+  'previewLifecycleContractTest', 'imageSecurityContractTest', 'pinnedImageTlsContractTest',
+  'imageUrlContractTest', 'markdownContractTest', 'renderingContractTest',
+  'processResources', 'processClientResources', 'compileJava', 'compileClientJava',
+  'compileContractTestJava', 'checkstyleMain', 'checkstyleClient', 'checkstyleContractTest',
+  'publish', 'publishToMavenLocal'
+]
+forwardedTasks.each { taskName ->
+  tasks.register(taskName) {
+    dependsOn ":${selectedVersion}:${taskName}"
+  }
+}
+
+tasks.register('printTargetMatrix') {
+  group = 'help'
+  description = 'Prints pinned targets without configuring additional Minecraft projects.'
+  def matrixFile = file('gradle/minecraft-targets.json')
+  inputs.file matrixFile
+  doLast {
+    def matrix = new groovy.json.JsonSlurper().parse(matrixFile)
+    matrix.targets.each { minecraft, target ->
+      logger.lifecycle("${minecraft}: Java ${target.java}, Loader ${target.loader}, " +
+        "Fabric API ${target.fabricApi}, ModMenu ${target.modmenu}, Loom ${target.loom}")
+    }
+  }
+}

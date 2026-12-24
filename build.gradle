@@ -1,38 +1,64 @@
 plugins {
-	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
-	id 'maven-publish'
+  id 'net.fabricmc.fabric-loom-remap' apply false
+  id 'net.fabricmc.fabric-loom' apply false
+  id 'maven-publish'
   id 'checkstyle'
 }
 
-version = project.mod_version
+def minecraftVersion = sc.current.version
+def matrix = new groovy.json.JsonSlurper().parse(rootProject.file('gradle/minecraft-targets.json'))
+def target = matrix.targets[minecraftVersion]
+def targetJava = target.java as int
+def unobfuscated = sc.current.parsed.matches('>=26.1')
+
+// 26.1 起不再混淆，不能继续对其应用旧版重映射插件。
+apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
+
+version = "${project.mod_version}+mc${minecraftVersion}"
 group = project.maven_group
+base.archivesName = rootProject.name
+layout.buildDirectory = rootProject.layout.projectDirectory.dir("build/versions/${minecraftVersion}")
 
 repositories {
   mavenCentral()
   maven { url 'https://maven.terraformersmc.com/releases/' }
 }
 
-loom {
-	splitEnvironmentSourceSets()
+stonecutter {
+  constants['fabric'] = true
+  constants['unobfuscated'] = unobfuscated
+  targets['java'] = targetJava.toString()
+}
 
-	mods {
-		"openst_downloader" {
-			sourceSet sourceSets.main
-			sourceSet sourceSets.client
-		}
-	}
+loom {
+  splitEnvironmentSourceSets()
+  mods {
+    openst_downloader {
+      sourceSet sourceSets.main
+      sourceSet sourceSets.client
+    }
+  }
+  runs {
+    configureEach {
+      runDir "../../run/${minecraftVersion}"
+    }
+  }
 }
 
 dependencies {
-	// To change the versions see the gradle.properties file
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	mappings loom.officialMojangMappings()
-	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-	// Fabric API. This is technically optional, but you probably want it anyway.
-	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-
-  modCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
+  minecraft "com.mojang:minecraft:${minecraftVersion}"
+  if (!unobfuscated) {
+    mappings loom.officialMojangMappings()
+  }
+  add(unobfuscated ? 'implementation' : 'modImplementation',
+    "net.fabricmc:fabric-loader:${target.loader}")
+  add(unobfuscated ? 'implementation' : 'modImplementation',
+    "net.fabricmc.fabric-api:fabric-api:${target.fabricApi}")
+  // 这里只编译可选集成 API，不需要 Mod Menu 自身的运行时插件依赖。
+  add(unobfuscated ? 'compileOnly' : 'modCompileOnly',
+    "com.terraformersmc:modmenu:${target.modmenu}") {
+    transitive = false
+  }
 
   for (String dependency : [
       "com.squareup.okhttp3:okhttp-jvm:${project.okhttp_version}",
@@ -64,7 +90,7 @@ dependencies {
 
 checkstyle {
   toolVersion = '10.24.0'
-  configFile = file('config/checkstyle/checkstyle.xml')
+  configFile = rootProject.file('config/checkstyle/checkstyle.xml')
   ignoreFailures = false
   maxErrors = 0
   maxWarnings = 0
@@ -170,65 +196,76 @@ tasks.named('check') {
     tasks.named('pinnedImageTlsContractTest'), tasks.named('imageUrlContractTest')
 }
 
-processResources {
-	def version = project.version
-	inputs.property "version", version
-
-	filesMatching("fabric.mod.json") {
-		expand "version": version
-	}
+def resourceProperties = [
+  version: project.version.toString(),
+  minecraft_version: minecraftVersion,
+  minecraft_dependency: "=${minecraftVersion}".toString(),
+  java_version: targetJava.toString(),
+  mixin_java: "JAVA_${targetJava}".toString(),
+  loader_version: target.loader,
+  fabric_api_version: target.fabricApi,
+  fabric_api_id: sc.current.parsed.matches('<1.19.2') ? 'fabric' : 'fabric-api',
+  modmenu_version: target.modmenu
+]
+tasks.withType(ProcessResources).configureEach {
+  inputs.properties resourceProperties
+  filesMatching(['fabric.mod.json', '*.mixins.json']) {
+    expand resourceProperties
+  }
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 21
+  options.release = targetJava
+  options.encoding = 'UTF-8'
 }
 
 tasks.withType(JavaExec).configureEach {
-  if (name.endsWith('ContractTest')) {
+  if (name.endsWith('ContractTest') || name == 'prepareLitematicNative') {
+    workingDir rootProject.projectDir
     // 静态检查先执行，避免其独立 JVM 抢占带截止时间的解析回归。
     mustRunAfter tasks.withType(Checkstyle)
   }
   javaLauncher = javaToolchains.launcherFor {
-    languageVersion = JavaLanguageVersion.of(21)
+    languageVersion = JavaLanguageVersion.of(targetJava)
   }
 }
 
 java {
   toolchain {
-    languageVersion = JavaLanguageVersion.of(21)
+    languageVersion = JavaLanguageVersion.of(targetJava)
   }
-
-	// Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
-	// if it is present.
-	// If you remove this line, sources will not be generated.
-	withSourcesJar()
-
-	sourceCompatibility = JavaVersion.VERSION_21
-	targetCompatibility = JavaVersion.VERSION_21
+  withSourcesJar()
+  sourceCompatibility = JavaVersion.toVersion(targetJava)
+  targetCompatibility = JavaVersion.toVersion(targetJava)
 }
 
 jar {
-	def projectName = project.name
-	inputs.property "projectName", projectName
-
-	from("LICENSE") {
-		rename { "${it}_$projectName"}
-	}
+  def projectName = rootProject.name
+  inputs.property 'projectName', projectName
+  from(rootProject.file('LICENSE')) {
+    rename { "${it}_${projectName}" }
+  }
 }
 
-// configure the maven publication
-publishing {
-	publications {
-		create("mavenJava", MavenPublication) {
-			from components.java
-		}
-	}
+if (unobfuscated) {
+  // 新游戏直接发布命名空间原样 jar，但保留已有自动化调用的任务入口。
+  tasks.register('remapJar') {
+    dependsOn tasks.named('jar')
+    outputs.files tasks.named('jar').flatMap { it.archiveFile }
+  }
+  tasks.register('remapSourcesJar') {
+    dependsOn tasks.named('sourcesJar')
+    outputs.files tasks.named('sourcesJar').flatMap { it.archiveFile }
+  }
+}
 
-	// See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
-	repositories {
-		// Add repositories to publish to here.
-		// Notice: This block does NOT have the same function as the block in the top level.
-		// The repositories here will be used for publishing your artifact, not for
-		// retrieving dependencies.
-	}
+apply from: rootProject.file('gradle/client-smoke.gradle')
+
+publishing {
+  publications {
+    create('mavenJava', MavenPublication) {
+      artifactId = rootProject.name
+      from components.java
+    }
+  }
 }
