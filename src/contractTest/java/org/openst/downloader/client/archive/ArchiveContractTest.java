@@ -48,7 +48,7 @@ public final class ArchiveContractTest {
 
   private static void snapshotPreservesCategoryFilteringAndVersions() {
     DataManager manager = load(DATABASE, TAGS);
-    TagNode category = manager.getTagRoot().getChildren().getFirst();
+    TagNode category = manager.getTagRoot().getChildren().get(0);
     equal("潜影盒处理", category.getName(), "snapshot wrapper must not become a category");
     TagNode empty = category.getChildren().get(1);
     equal(List.of("空盒仓库"), empty.getTags(), "empty-array categories remain selectable");

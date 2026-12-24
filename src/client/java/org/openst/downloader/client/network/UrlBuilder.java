@@ -64,7 +64,7 @@ public final class UrlBuilder {
         if (segment.equals(".") || segment.isEmpty()) continue;
         if (segment.equals("..")) {
           if (segments.isEmpty()) return "";
-          segments.removeLast();
+          segments.remove(segments.size() - 1);
         } else {
           segments.add(segment);
         }

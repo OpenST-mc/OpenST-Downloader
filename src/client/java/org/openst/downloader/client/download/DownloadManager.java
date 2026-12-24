@@ -9,8 +9,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import net.fabricmc.loader.api.FabricLoader;
 import okhttp3.OkHttpClient;
@@ -20,6 +23,7 @@ import org.openst.downloader.client.download.litematic.LitematicStorage;
 import org.openst.downloader.network.HttpRequests;
 import org.openst.downloader.network.HttpsDowngradeException;
 import org.openst.downloader.util.Sha256Util;
+import org.openst.downloader.util.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,9 +31,10 @@ public class DownloadManager {
   private static final Logger LOGGER = LoggerFactory.getLogger(DownloadManager.class);
   private static final int MAX_ATTEMPTS = 3;
   private static final ReentrantLock PUBLICATION = new ReentrantLock();
+  private static final ExecutorService CANCELLATIONS = Executors.newSingleThreadExecutor(
+    Threads.daemonFactory("openst-download-cancel-"));
   private final OkHttpClient httpClient;
-  private final ExecutorService executor;
-  private final Semaphore semaphore;
+  private final ThreadPoolExecutor executor;
   private final Path schematicsDir;
   private final int requestTimeoutSeconds;
   private final LitematicStorage storage;
@@ -52,8 +57,10 @@ public class DownloadManager {
     this.httpClient = httpClient;
     this.requestTimeoutSeconds = requestTimeoutSeconds;
     this.storage = new LitematicStorage(httpClient, cacheDirectory);
-    this.executor = Executors.newVirtualThreadPerTaskExecutor();
-    this.semaphore = new Semaphore(concurrentDownloads);
+    // why: 排队只保存任务，平台线程数量由真正的并行下载上限决定。
+    this.executor = new ThreadPoolExecutor(concurrentDownloads, concurrentDownloads,
+      0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
+      Threads.daemonFactory("openst-download-"));
   }
 
   public Path getSchematicsDir() {
@@ -61,45 +68,81 @@ public class DownloadManager {
   }
 
   public void startDownload(DownloadTask task, Runnable onComplete) {
+    DownloadJob job = new DownloadJob(task, onComplete);
+    task.bindCancellation(job::cancelQueued);
     try {
-      executor.execute(() -> {
-        boolean acquired = false;
+      executor.execute(job);
+      // why: 取消可能发生在提交之前，入队后再检查才能移除这个竞态留下的任务。
+      job.cancelQueued();
+    } catch (RejectedExecutionException error) {
+      job.reject();
+    }
+  }
+
+  private final class DownloadJob implements Runnable {
+    private final DownloadTask task;
+    private final Runnable onComplete;
+    private final AtomicBoolean claimed = new AtomicBoolean();
+
+    DownloadJob(DownloadTask task, Runnable onComplete) {
+      this.task = task;
+      this.onComplete = onComplete;
+    }
+
+    @Override public void run() {
+      if (!claimed.compareAndSet(false, true)) return;
+      task.bindCancellation(null);
+      try {
+        task.bindWorker(Thread.currentThread());
+        checkCancelled(task);
+        doDownload(task);
+      } catch (InterruptedException error) {
+        markCancelled(task);
+        Thread.currentThread().interrupt();
+      } catch (Exception error) {
+        synchronized (task) {
+          if (task.getState() == DownloadTask.State.DONE) {
+            LOGGER.warn("Download completion notification failed for {}: {}",
+              task.getFilename(), error.toString());
+          } else if (task.isCancelled() || Thread.currentThread().isInterrupted()
+              || interruptedCause(error)) {
+            markCancelled(task);
+            Thread.currentThread().interrupt();
+          } else {
+            task.setErrorMessage(error.getMessage() == null
+              ? error.toString() : error.getMessage());
+            task.setState(DownloadTask.State.FAILED);
+            LOGGER.warn("Download failed for {}: {}", task.getFilename(), error.toString());
+          }
+        }
+      } finally {
+        task.bindWorker(null);
+        onComplete.run();
+      }
+    }
+
+    void cancelQueued() {
+      if (task.isCancelled() && executor.remove(this)) cancelBeforeStart();
+    }
+
+    void cancelBeforeStart() {
+      if (!claimed.compareAndSet(false, true)) return;
+      task.bindCancellation(null);
+      markCancelled(task);
+      // why: 在途下载可以占满工作池，取消完成回调必须走独立且有界的线程通道。
+      CANCELLATIONS.execute(() -> {
+        Thread.currentThread().interrupt();
         try {
-          // 等待下载名额的任务也必须能被取消唤醒。
-          task.bindWorker(Thread.currentThread());
-          checkCancelled(task);
-          semaphore.acquire();
-          acquired = true;
-          checkCancelled(task);
-          doDownload(task);
-        } catch (InterruptedException error) {
-          markCancelled(task);
-          Thread.currentThread().interrupt();
-        } catch (Exception error) {
-          synchronized (task) {
-            if (task.getState() == DownloadTask.State.DONE) {
-              LOGGER.warn("Download completion notification failed for {}: {}",
-                task.getFilename(), error.toString());
-            } else if (task.isCancelled() || Thread.currentThread().isInterrupted()
-                || interruptedCause(error)) {
-              markCancelled(task);
-              Thread.currentThread().interrupt();
-            } else {
-              task.setErrorMessage(error.getMessage() == null
-                ? error.toString() : error.getMessage());
-              task.setState(DownloadTask.State.FAILED);
-              LOGGER.warn("Download failed for {}: {}", task.getFilename(), error.toString());
-            }
-          }
-        } finally {
-          if (acquired) {
-            semaphore.release();
-          }
-          task.bindWorker(null);
           onComplete.run();
+        } finally {
+          Thread.interrupted();
         }
       });
-    } catch (RejectedExecutionException error) {
+    }
+
+    void reject() {
+      if (!claimed.compareAndSet(false, true)) return;
+      task.bindCancellation(null);
       markCancelled(task);
       onComplete.run();
     }
@@ -346,6 +389,8 @@ public class DownloadManager {
   }
 
   public void shutdown() {
-    executor.shutdownNow();
+    for (Runnable queued : executor.shutdownNow()) {
+      ((DownloadJob) queued).cancelBeforeStart();
+    }
   }
 }

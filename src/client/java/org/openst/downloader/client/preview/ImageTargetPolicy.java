@@ -5,14 +5,26 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
+import org.openst.downloader.util.Threads;
 
 final class ImageTargetPolicy {
+  private static final ThreadPoolExecutor LOOKUPS = new ThreadPoolExecutor(4, 4,
+    30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+    Threads.daemonFactory("openst-image-dns-"));
+
+  static {
+    LOOKUPS.allowCoreThreadTimeOut(true);
+  }
+
   record Target(HttpUrl url, List<InetAddress> addresses) {}
 
   private final HttpUrl mirror;
@@ -26,13 +38,17 @@ final class ImageTargetPolicy {
   Target resolve(String source, long deadline) throws IOException, InterruptedException {
     HttpUrl url = parse(source);
     var lookup = new FutureTask<>(() -> dns.lookup(url.host()));
-    // 系统 DNS 不一定响应线程中断，不能让它占住负责退出清理的预览工作线程。
-    Thread.ofVirtual().name("openst-image-dns").start(lookup);
     List<InetAddress> addresses;
     try {
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0) throw new IOException("Image request timed out");
+      // why: 系统 DNS 可能忽略中断，独立限量线程与队列不能随超时请求无限增长。
+      LOOKUPS.execute(lookup);
+      remaining = deadline - System.nanoTime();
+      if (remaining <= 0) throw new IOException("Image DNS lookup timed out");
       addresses = lookup.get(remaining, TimeUnit.NANOSECONDS);
+    } catch (RejectedExecutionException error) {
+      throw new IOException("Image DNS lookup capacity exhausted", error);
     } catch (ExecutionException error) {
       if (error.getCause() instanceof IOException cause) throw cause;
       throw new IOException("Image DNS lookup failed", error.getCause());
@@ -40,6 +56,7 @@ final class ImageTargetPolicy {
       throw new IOException("Image DNS lookup timed out", error);
     } finally {
       if (!lookup.isDone()) lookup.cancel(true);
+      LOOKUPS.remove(lookup);
     }
     if (addresses.isEmpty()) throw new UnknownHostException(url.host());
     if (!isTrustedMirror(url)) {

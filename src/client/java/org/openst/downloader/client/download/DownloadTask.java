@@ -19,7 +19,8 @@ public class DownloadTask {
   private volatile Consumer<DownloadTask> onProgress;
   private volatile boolean cancelled;
   private volatile String errorMessage;
-  private volatile Thread downloadThread;
+  private Thread downloadThread;
+  private Runnable cancelQueued;
 
   public DownloadTask(MachineEntry entry) {
     this(entry, DefaultConfig.getDownloadBaseUrl());
@@ -94,17 +95,31 @@ public class DownloadTask {
     return cancelled;
   }
 
-  void bindWorker(Thread worker) {
+  synchronized void bindWorker(Thread worker) {
+    // why: 与取消共用锁，避免旧任务取消时中断已被复用给下一个任务的池线程。
     downloadThread = worker;
     if (worker != null && cancelled) worker.interrupt();
   }
 
-  public synchronized void cancel() {
-    if (state == State.DONE || state == State.FAILED || state == State.CANCELLED) return;
-    cancelled = true;
-    if (state == State.QUEUED) state = State.CANCELLED;
-    Thread worker = downloadThread;
-    if (worker != null) worker.interrupt();
+  void bindCancellation(Runnable action) {
+    boolean invoke;
+    synchronized (this) {
+      cancelQueued = action;
+      invoke = cancelled && action != null;
+    }
+    if (invoke) action.run();
+  }
+
+  public void cancel() {
+    Runnable action;
+    synchronized (this) {
+      if (state == State.DONE || state == State.FAILED || state == State.CANCELLED) return;
+      cancelled = true;
+      if (state == State.QUEUED) state = State.CANCELLED;
+      if (downloadThread != null) downloadThread.interrupt();
+      action = cancelQueued;
+    }
+    if (action != null) action.run();
   }
 
   public String getErrorMessage() {

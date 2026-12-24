@@ -22,6 +22,7 @@ import java.util.zip.ZipFile;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.openst.downloader.network.HttpRequests;
+import org.openst.downloader.util.Threads;
 
 final class PrecompTool {
   static final String RELEASE_URL =
@@ -197,7 +198,7 @@ final class PrecompTool {
     final Thread reader;
 
     NativeLog(InputStream stream) {
-      reader = Thread.ofVirtual().name("openst-precomp-log").start(() -> {
+      reader = Threads.start("openst-precomp-log", () -> {
         try (InputStream input = stream) {
           byte[] buffer = new byte[4096];
           int count;

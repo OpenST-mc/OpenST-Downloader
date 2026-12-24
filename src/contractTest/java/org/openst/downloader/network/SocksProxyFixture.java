@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.openst.downloader.util.Threads;
 
 public final class SocksProxyFixture implements AutoCloseable {
   private final ServerSocket server = new ServerSocket();
@@ -26,12 +27,12 @@ public final class SocksProxyFixture implements AutoCloseable {
   public SocksProxyFixture(InetSocketAddress fixedBackend) throws IOException {
     this.fixedBackend = fixedBackend;
     server.bind(new InetSocketAddress("127.0.0.1", 0));
-    acceptor = Thread.ofVirtual().start(() -> {
+    acceptor = Threads.start("openst-socks-fixture", () -> {
       while (!closed) {
         try {
           Socket socket = server.accept();
           register(socket);
-          connections.add(Thread.ofVirtual().start(() -> serve(socket)));
+          connections.add(Threads.start("openst-socks-fixture", () -> serve(socket)));
         } catch (IOException problem) {
           if (!closed) {
             failure.compareAndSet(null, problem);
@@ -98,7 +99,7 @@ public final class SocksProxyFixture implements AutoCloseable {
       output.write(new byte[] {5, 0, 0, 1, 127, 0, 0, 1, 0, 0});
       output.flush();
       client.setSoTimeout(0);
-      upload = Thread.ofVirtual().start(() -> pipe(client, backend));
+      upload = Threads.start("openst-socks-fixture", () -> pipe(client, backend));
       pipe(backend, client);
     } catch (IOException | RuntimeException | AssertionError problem) {
       if (!closed) {

@@ -11,6 +11,7 @@ import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.openst.downloader.util.Threads;
 
 public final class HttpRequests {
   private static final ScheduledThreadPoolExecutor CANCELLATIONS = cancellationExecutor();
@@ -110,7 +111,7 @@ public final class HttpRequests {
 
   private static ScheduledThreadPoolExecutor cancellationExecutor() {
     ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1,
-      Thread.ofPlatform().daemon().name("openst-http-cancel-", 0).factory());
+      Threads.daemonFactory("openst-http-cancel-"));
     // why: 完成请求立刻移出定时队列，不能随请求数量保留闭包、Call 和 Reader 上下文。
     executor.setRemoveOnCancelPolicy(true);
     return executor;

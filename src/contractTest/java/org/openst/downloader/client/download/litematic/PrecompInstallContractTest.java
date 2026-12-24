@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.OkHttpClient;
+import org.openst.downloader.util.Threads;
 
 public final class PrecompInstallContractTest {
   public static void main(String[] args) throws Exception {
@@ -29,7 +30,7 @@ public final class PrecompInstallContractTest {
     var releaseBody = new AtomicReference<>(new CountDownLatch(1));
     var redirectTarget = new AtomicReference<String>();
     var fragments = new AtomicInteger();
-    var executor = Executors.newVirtualThreadPerTaskExecutor();
+    var executor = Executors.newFixedThreadPool(8, Threads.daemonFactory("openst-test-release-"));
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.setExecutor(executor);
     server.createContext("/release", exchange -> {
@@ -150,7 +151,7 @@ public final class PrecompInstallContractTest {
         var cancelled = new AtomicBoolean();
         var outcome = new AtomicReference<Throwable>();
         var stopped = new CountDownLatch(1);
-        Thread worker = Thread.ofVirtual().start(() -> {
+        Thread worker = Threads.start("openst-release-contract", () -> {
           try {
             new PrecompTool(client, cancelledCache).install(cancelled::get);
             outcome.set(new AssertionError("Stalled download ignored cancellation"));
@@ -183,7 +184,7 @@ public final class PrecompInstallContractTest {
       client.dispatcher().executorService().shutdownNow();
       client.connectionPool().evictAll();
       server.stop(0);
-      executor.close();
+      Threads.close(executor);
       try (var files = Files.walk(root)) {
         for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
       }
@@ -220,7 +221,7 @@ public final class PrecompInstallContractTest {
       var cancelled = new AtomicBoolean();
       var outcome = new AtomicReference<Throwable>();
       var stopped = new CountDownLatch(1);
-      Thread worker = Thread.ofVirtual().start(() -> {
+      Thread worker = Threads.start("openst-release-contract", () -> {
         try {
           new PrecompTool(shortClient, cache).install(cancelled::get);
           outcome.set(new AssertionError("Trickling release was installed"));

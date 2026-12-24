@@ -29,9 +29,11 @@ import okhttp3.Request;
 import okhttp3.Response;
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.config.DownloaderConfig;
+import org.openst.downloader.util.Threads;
 
 public final class NetworkContractTest {
   public static void main(String[] args) throws Exception {
+    interruptedExecutorCloseWaitsForFinalFileCleanup();
     try (Configuration configuration = new Configuration()) {
       socksRequestsUseOnlyTheConfiguredProxy(configuration);
       httpRequestsUseOnlyTheConfiguredProxy(configuration);
@@ -48,6 +50,72 @@ public final class NetworkContractTest {
       cancellingOneRequestDoesNotCancelAnother(configuration);
     }
     System.out.println("Network contracts verified");
+  }
+
+  private static void interruptedExecutorCloseWaitsForFinalFileCleanup() throws Exception {
+    Path output = Files.createTempFile("openst-executor-close-", ".part");
+    var started = new CountDownLatch(1);
+    var neverReleased = new CountDownLatch(1);
+    var cleaning = new CountDownLatch(1);
+    var finishCleanup = new CountDownLatch(1);
+    var cleaned = new AtomicBoolean();
+    var workerFailure = new AtomicReference<Throwable>();
+    var worker = java.util.concurrent.Executors.newSingleThreadExecutor(
+      Threads.daemonFactory("openst-close-contract-"));
+    var restored = new AtomicBoolean();
+    worker.execute(() -> {
+      started.countDown();
+      try {
+        neverReleased.await();
+      } catch (InterruptedException expected) {
+        cleaning.countDown();
+        try {
+          finishCleanup.await();
+          Files.writeString(output, "cleanup finished");
+          cleaned.set(true);
+        } catch (IOException | InterruptedException failure) {
+          workerFailure.set(failure);
+        }
+      }
+    });
+    await(started, "Executor task never started");
+    Thread owner = Threads.start("openst-close-owner", () -> {
+      Thread.currentThread().interrupt();
+      Threads.close(worker);
+      restored.set(Thread.currentThread().isInterrupted());
+    });
+    try {
+      await(cleaning, "Executor did not enter final file cleanup");
+      awaitCloseWaiting(owner);
+      owner.interrupt();
+      awaitCloseWaiting(owner);
+      finishCleanup.countDown();
+      owner.join(3000);
+      check(!owner.isAlive(), "Interrupted close did not finish");
+      check(restored.get(), "Executor close lost its caller's interrupt");
+      check(cleaned.get(), "Executor close returned before final file cleanup");
+      equal(null, workerFailure.get());
+      equal("cleanup finished", Files.readString(output));
+    } finally {
+      neverReleased.countDown();
+      finishCleanup.countDown();
+      worker.shutdownNow();
+      owner.interrupt();
+      owner.join(3000);
+      Threads.close(worker);
+      Files.deleteIfExists(output);
+    }
+  }
+
+  private static void awaitCloseWaiting(Thread owner) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    while (owner.isInterrupted()
+        || owner.getState() != Thread.State.WAITING
+          && owner.getState() != Thread.State.TIMED_WAITING) {
+      check(owner.isAlive(), "Executor close returned before cleanup was released");
+      check(System.nanoTime() < deadline, "Executor close did not resume waiting for cleanup");
+      java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+    }
   }
 
   private static void socksRequestsUseOnlyTheConfiguredProxy(Configuration configuration)
@@ -266,7 +334,7 @@ public final class NetworkContractTest {
       AtomicBoolean restoredInterrupt = new AtomicBoolean();
       CountDownLatch firstWrite = new CountDownLatch(1);
       OkHttpClient client = configuration.direct();
-      Thread caller = Thread.ofVirtual().start(() -> {
+      Thread caller = Threads.start("openst-network-contract", () -> {
         try {
           HttpRequests.execute(client, request(body.url()), 10, cancelled::get, response -> {
             try (InputStream input = response.body().byteStream();
@@ -329,7 +397,7 @@ public final class NetworkContractTest {
       CountDownLatch reading = new CountDownLatch(1);
       CountDownLatch unrelatedReading = new CountDownLatch(1);
       OkHttpClient client = configuration.direct();
-      Thread caller = Thread.ofVirtual().start(() -> {
+      Thread caller = Threads.start("openst-network-contract", () -> {
         try {
           HttpRequests.execute(client, request(body.url()), 10, cancelled::get, response -> {
             reading.countDown();
@@ -340,7 +408,7 @@ public final class NetworkContractTest {
         }
       });
       OkHttpClient otherClient = configuration.direct();
-      Thread other = Thread.ofVirtual().start(() -> {
+      Thread other = Threads.start("openst-network-contract", () -> {
         try {
           survivor.set(HttpRequests.execute(otherClient, request(unrelated.url()), 10,
             () -> false, response -> {
@@ -548,7 +616,7 @@ public final class NetworkContractTest {
     private volatile boolean closed;
 
     private Endpoint(SocketHandler handler) throws IOException {
-      acceptor = Thread.ofVirtual().start(() -> {
+      acceptor = Threads.start("openst-network-contract", () -> {
         while (!closed) {
           try {
             Socket socket = server.accept();
@@ -557,7 +625,7 @@ public final class NetworkContractTest {
               sockets.add(socket);
             }
             connections.incrementAndGet();
-            workers.add(Thread.ofVirtual().start(() -> {
+            workers.add(Threads.start("openst-network-contract", () -> {
               try (socket) {
                 handler.handle(socket);
               } catch (Throwable problem) {

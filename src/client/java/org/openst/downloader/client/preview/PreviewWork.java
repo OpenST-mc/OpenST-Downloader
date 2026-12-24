@@ -7,6 +7,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import org.openst.downloader.util.Threads;
 
 final class PreviewWork<T> {
   private static final System.Logger LOGGER = System.getLogger(PreviewWork.class.getName());
@@ -15,11 +16,8 @@ final class PreviewWork<T> {
   private final Consumer<Runnable> dispatch;
   private final Runnable cancelDownloads;
   private final Map<PreviewCache.Pending, T> ready = new HashMap<>();
-  private final ExecutorService workers = Executors.newFixedThreadPool(2, task -> {
-    Thread worker = new Thread(task, "openst-preview");
-    worker.setDaemon(true);
-    return worker;
-  });
+  private final ExecutorService workers = Executors.newFixedThreadPool(2,
+    Threads.daemonFactory("openst-preview-"));
   private boolean stopped;
 
   PreviewWork(PreviewCache<?> cache, Consumer<T> discard, Consumer<Runnable> dispatch,

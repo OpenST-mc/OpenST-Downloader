@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import org.openst.downloader.util.Threads;
 
 final class HttpConnectProxyFixture implements AutoCloseable {
   private final ServerSocket listener = new ServerSocket();
@@ -25,12 +26,12 @@ final class HttpConnectProxyFixture implements AutoCloseable {
   HttpConnectProxyFixture(InetSocketAddress fixedBackend) throws IOException {
     this.fixedBackend = fixedBackend;
     listener.bind(new InetSocketAddress("127.0.0.1", 0));
-    acceptor = Thread.ofVirtual().start(() -> {
+    acceptor = Threads.start("openst-connect-fixture", () -> {
       while (!closed) {
         try {
           Socket client = listener.accept();
           register(client);
-          workers.add(Thread.ofVirtual().start(() -> serve(client)));
+          workers.add(Threads.start("openst-connect-fixture", () -> serve(client)));
         } catch (IOException exception) {
           if (!closed) failure.compareAndSet(null, exception);
           return;
@@ -72,7 +73,7 @@ final class HttpConnectProxyFixture implements AutoCloseable {
       client.getOutputStream().write(
         "HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
       client.getOutputStream().flush();
-      Thread upstream = Thread.ofVirtual().start(() -> pipe(client, backend));
+      Thread upstream = Threads.start("openst-connect-fixture", () -> pipe(client, backend));
       workers.add(upstream);
       pipe(backend, client);
     } catch (IOException exception) {

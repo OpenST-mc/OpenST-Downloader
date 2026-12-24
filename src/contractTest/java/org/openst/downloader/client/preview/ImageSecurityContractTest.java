@@ -26,6 +26,7 @@ import okhttp3.CertificatePinner;
 import okhttp3.tls.HandshakeCertificates;
 import okhttp3.tls.HeldCertificate;
 import org.openst.downloader.network.SocksProxyFixture;
+import org.openst.downloader.util.Threads;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 
@@ -35,6 +36,7 @@ public final class ImageSecurityContractTest {
 
   public static void main(String[] args) throws Exception {
     rejectsPrivateAndReservedAddressFamilies();
+    dnsTimeoutsBoundDetachedWorkAndRecover();
     pinsPublicResolutionAndPreservesHost();
     httpsImagesRetainLogicalIdentityThroughDirectAndProxyRoutes();
     rejectsMixedDnsAnswersAndPrivateRedirects();
@@ -67,6 +69,50 @@ public final class ImageSecurityContractTest {
       rejected(() -> policy.resolve(url, deadline()), "Invalid image");
     }
     equal(0, lookups.get());
+  }
+
+  private static void dnsTimeoutsBoundDetachedWorkAndRecover() throws Exception {
+    var release = new CountDownLatch(1);
+    var completed = new java.util.concurrent.LinkedBlockingQueue<Boolean>();
+    var started = new AtomicInteger();
+    ImageTargetPolicy stalled = new ImageTargetPolicy("", host -> {
+      started.incrementAndGet();
+      boolean interrupted = false;
+      try {
+        while (true) {
+          try {
+            release.await();
+            return List.of(PUBLIC);
+          } catch (InterruptedException error) {
+            // why: 模拟不能被中断的系统 DNS，调用截止时间仍不能无界创建平台线程。
+            interrupted = true;
+          }
+        }
+      } finally {
+        completed.add(true);
+        if (interrupted) Thread.currentThread().interrupt();
+      }
+    });
+    try {
+      for (int attempt = 0; attempt < 12; attempt++) {
+        try {
+          stalled.resolve("https://images.invalid/a",
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100));
+          throw new AssertionError("Blocked DNS unexpectedly returned");
+        } catch (IOException expected) {
+          check(expected.getMessage().contains("DNS"), "Wrong DNS failure: " + expected);
+        }
+      }
+      check(started.get() > 0, "The stalled DNS resolver was never exercised");
+      check(started.get() <= 4, "Timed-out DNS work created unbounded detached workers");
+    } finally {
+      release.countDown();
+      for (int count = started.get(); count > 0; count--) {
+        check(completed.poll(3, TimeUnit.SECONDS) != null, "Detached DNS work did not finish");
+      }
+    }
+    ImageTargetPolicy recovered = new ImageTargetPolicy("", host -> List.of(PUBLIC));
+    equal(List.of(PUBLIC), recovered.resolve("https://images.invalid/a", deadline()).addresses());
   }
 
   private static void pinsPublicResolutionAndPreservesHost() throws Exception {
@@ -299,7 +345,7 @@ public final class ImageSecurityContractTest {
       ImageTargetPolicy policy = new ImageTargetPolicy(base + "/", Dns.SYSTEM);
       OkHttpClient client = client().build();
       var pending = new FutureTask<>(() -> PreviewDownload.download(client, policy, base + "/hold"));
-      Thread worker = Thread.ofPlatform().start(pending);
+      Thread worker = Threads.start("openst-image-security-contract", pending);
       check(headers.await(2, TimeUnit.SECONDS), "Image request never reached body");
       PreviewDownload.cancelAll();
       try {

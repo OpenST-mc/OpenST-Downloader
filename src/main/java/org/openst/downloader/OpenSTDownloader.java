@@ -3,8 +3,6 @@ package org.openst.downloader;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 
-import net.minecraft.resources.ResourceLocation;
-
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.config.DownloaderConfig;
 import org.slf4j.Logger;
@@ -22,10 +20,6 @@ public class OpenSTDownloader implements ModInitializer {
   public void onInitialize() {
     DefaultConfig.init(CONFIG);
     LOGGER.info("OpenST Downloader initialized");
-  }
-
-  public static ResourceLocation id(String path) {
-    return ResourceLocation.fromNamespaceAndPath(MOD_ID, path);
   }
 }
 

@@ -28,6 +28,7 @@ import org.openst.downloader.client.download.litematic.LitematicStorage;
 import org.openst.downloader.client.network.UrlBuilder;
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.config.DownloaderConfig;
+import org.openst.downloader.util.Threads;
 
 public final class DownloadContractTest {
   private static final Gson GSON = new Gson();
@@ -51,6 +52,7 @@ public final class DownloadContractTest {
     invalidDownloadsPreserveOriginal();
     cancellationPreservesOriginal();
     cancelsQueuedWorker();
+    cancellationCallbacksDoNotWaitForDownloadSlots();
     shutdownCancelsWorker();
     simultaneousNamesUseSeparateTemps();
     System.out.println("Download contracts verified");
@@ -209,7 +211,7 @@ public final class DownloadContractTest {
       .addTrustedCertificate(ca.certificate()).build();
     var source = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     var target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-    var handlers = Executors.newVirtualThreadPerTaskExecutor();
+    var handlers = Executors.newFixedThreadPool(8, Threads.daemonFactory("openst-test-http-"));
     var sourceRequests = new AtomicInteger();
     var targetRequests = new AtomicInteger();
     source.setHttpsConfigurator(new HttpsConfigurator(serverTls.sslContext()));
@@ -262,7 +264,7 @@ public final class DownloadContractTest {
       } finally {
         source.stop(0);
         target.stop(0);
-        handlers.close();
+        Threads.close(handlers);
         client.connectionPool().evictAll();
         try (var paths = Files.walk(root)) {
           for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -397,6 +399,8 @@ public final class DownloadContractTest {
       fixture.server.createContext("/oversized.litematic", exchange -> {
         requests.incrementAndGet();
         exchange.sendResponseHeaders(200, LitematicStorage.MAX_FILE_BYTES + 1);
+        // JDK 25 会缓冲响应头，必须实际发送后才能验证客户端的长度预检。
+        exchange.getResponseBody().flush();
         exchange.close();
       });
       DownloadTask task = fixture.task("oversized", "oversized.litematic", "", digest(GZIP));
@@ -466,6 +470,63 @@ public final class DownloadContractTest {
     }
   }
 
+  private static void cancellationCallbacksDoNotWaitForDownloadSlots() throws Exception {
+    try (Fixture fixture = new Fixture(1)) {
+      var started = new CountDownLatch(1);
+      var release = new CountDownLatch(1);
+      fixture.blockResponse("/active.zip", started, release);
+      AtomicInteger queuedRequests = fixture.serve("/queued.zip", ZIP);
+      DownloadTask active = fixture.task("active-batch", "active.zip", "", digest(ZIP));
+      CompletableFuture<Boolean> activeComplete = fixture.start(active);
+      var queued = new java.util.ArrayList<DownloadTask>();
+      var completed = new java.util.ArrayList<CompletableFuture<Boolean>>();
+      var blockedCallback = new CountDownLatch(1);
+      var releaseCallback = new CountDownLatch(1);
+      DownloadTask first = fixture.task("queued-blocker", "queued.zip", "", digest(ZIP));
+      var firstComplete = new CompletableFuture<Boolean>();
+      try {
+        await(started);
+        fixture.manager.startDownload(first, () -> {
+          blockedCallback.countDown();
+          boolean interrupted = Thread.interrupted();
+          try {
+            await(releaseCallback);
+            firstComplete.complete(interrupted);
+          } catch (InterruptedException error) {
+            firstComplete.completeExceptionally(error);
+          } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+          }
+        });
+        first.cancel();
+        await(blockedCallback);
+        for (int i = 0; i < 32; i++) {
+          DownloadTask task = fixture.task("queued-" + i, "queued.zip", "", digest(ZIP));
+          queued.add(task);
+          completed.add(fixture.start(task));
+        }
+        queued.forEach(DownloadTask::cancel);
+        // 完成通道忙碌时也必须先中断在途下载，并完成其真实文件清理。
+        active.cancel();
+        equal(true, activeComplete.get(3, TimeUnit.SECONDS));
+        fixture.onlyFiles();
+        releaseCallback.countDown();
+        equal(true, firstComplete.get(3, TimeUnit.SECONDS));
+        for (int i = 0; i < queued.size(); i++) {
+          equal(true, completed.get(i).get(3, TimeUnit.SECONDS));
+          equal(DownloadTask.State.CANCELLED, queued.get(i).getState());
+        }
+        equal(0, queuedRequests.get());
+      } finally {
+        releaseCallback.countDown();
+        release.countDown();
+        first.cancel();
+        active.cancel();
+        queued.forEach(DownloadTask::cancel);
+      }
+    }
+  }
+
   private static void shutdownCancelsWorker() throws Exception {
     try (Fixture fixture = new Fixture(1)) {
       CountDownLatch started = new CountDownLatch(1);
@@ -475,9 +536,13 @@ public final class DownloadContractTest {
       CompletableFuture<Boolean> complete = fixture.start(task);
       try {
         await(started);
+        DownloadTask queued = fixture.task("shutdown-queued", "queued.zip", "", digest(ZIP));
+        CompletableFuture<Boolean> queuedComplete = fixture.start(queued);
         fixture.manager.shutdown();
         equal(true, complete.get(3, TimeUnit.SECONDS));
+        equal(true, queuedComplete.get(3, TimeUnit.SECONDS));
         equal(DownloadTask.State.CANCELLED, task.getState());
+        equal(DownloadTask.State.CANCELLED, queued.getState());
         DownloadTask rejected = fixture.task("rejected", "rejected.zip", "", digest(ZIP));
         equal(false, fixture.start(rejected).get(3, TimeUnit.SECONDS));
         equal(DownloadTask.State.CANCELLED, rejected.getState());
@@ -534,7 +599,8 @@ public final class DownloadContractTest {
   private static final class Fixture implements AutoCloseable {
     final Path directory = Files.createTempDirectory("openst-download-contract-");
     final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-    final java.util.concurrent.ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
+    final java.util.concurrent.ExecutorService handlers = Executors.newFixedThreadPool(8,
+      Threads.daemonFactory("openst-test-http-"));
     final OkHttpClient client = new OkHttpClient();
     final DownloadManager manager;
     final AtomicInteger callbacks = new AtomicInteger();

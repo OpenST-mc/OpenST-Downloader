@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import org.openst.downloader.network.HttpsDowngradeException;
+import org.openst.downloader.util.Threads;
 
 public final class DefaultConfig {
   private DefaultConfig() {
@@ -91,7 +92,7 @@ public final class DefaultConfig {
 
   private static OkHttpClient sharedHttpClient() {
     Dispatcher dispatcher = new Dispatcher(Executors.newCachedThreadPool(
-      Thread.ofPlatform().daemon().name("openst-http-", 0).factory()));
+      Threads.daemonFactory("openst-http-")));
     return new OkHttpClient.Builder()
       .dispatcher(dispatcher)
       .proxy(Proxy.NO_PROXY)
