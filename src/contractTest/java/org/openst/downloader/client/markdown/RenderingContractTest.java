@@ -1,6 +1,10 @@
 package org.openst.downloader.client.markdown;
 
 import org.openst.downloader.client.preview.ImageLayout;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.openst.downloader.client.preview.PreviewLoader;
 
 public final class RenderingContractTest {
   public static void main(String[] args) {
@@ -20,6 +24,20 @@ public final class RenderingContractTest {
     equal(170, java.util.Arrays.stream(columns).sum(), "table fits content width");
     equal(true, columns[1] > columns[0] && columns[0] > 8 && columns[2] > 8,
       "table retains room to wrap every cell");
+    MarkdownView images = new MarkdownView(null, List.of(
+      new MarkdownRenderer.MdBlock.ImageBlock("first", "", 0),
+      new MarkdownRenderer.MdBlock.ImageBlock("second", "", 0),
+      new MarkdownRenderer.MdBlock.ImageBlock("third", "", 0)), path -> path);
+    images.height(300);
+    Set<String> visible = new HashSet<>();
+    images.collectVisibleImages(visible, 0, 50, 250);
+    equal(Set.of("first", "second"), visible, "collects only clipped visible pictures");
+    for (String url : List.of("first", "second", "third")) {
+      equal(false, PreviewLoader.isLoading(url), "layout never starts image requests");
+    }
+    visible.clear();
+    images.collectVisibleImages(visible, -208, 0, 200);
+    equal(Set.of("second"), visible, "scrolling changes the protected working set");
     System.out.println("Rendering geometry contracts verified");
   }
 

@@ -38,6 +38,7 @@
   "screen.openst_downloader.loading_preview": "Loading original image...",
   "screen.openst_downloader.preview_failed": "Image failed to load. Retry to reload.",
   "screen.openst_downloader.image_retry": "Image failed to load. Click to retry.",
+  "screen.openst_downloader.image_deferred": "Image cache full. Click to load this image.",
   "screen.openst_downloader.no_preview": "No preview available",
   "screen.openst_downloader.download": "Download",
   "screen.openst_downloader.downloading": "Downloading...",

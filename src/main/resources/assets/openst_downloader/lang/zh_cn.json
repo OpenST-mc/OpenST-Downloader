@@ -38,6 +38,7 @@
   "screen.openst_downloader.loading_preview": "正在加载原图...",
   "screen.openst_downloader.preview_failed": "图片加载失败，可重新加载",
   "screen.openst_downloader.image_retry": "图片加载失败，点击重试",
+  "screen.openst_downloader.image_deferred": "图片缓存已满，点击加载此图",
   "screen.openst_downloader.no_preview": "暂无预览图",
   "screen.openst_downloader.download": "下载",
   "screen.openst_downloader.downloading": "下载中...",

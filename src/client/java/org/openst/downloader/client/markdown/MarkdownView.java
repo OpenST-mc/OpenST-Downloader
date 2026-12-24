@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 import net.minecraft.client.gui.Font;
@@ -56,7 +57,6 @@ public final class MarkdownView {
       if (block instanceof MarkdownRenderer.MdBlock.ImageBlock image) {
         String url = imageResolver.apply(image.url());
         imageUrls.put(image.url(), url);
-        if (!url.isEmpty()) PreviewLoader.loadAsync(url, null);
       }
     }
   }
@@ -202,6 +202,15 @@ public final class MarkdownView {
     return y + rowHeight;
   }
 
+  public void collectVisibleImages(Set<String> urls, int originY, int top, int bottom) {
+    for (Element element : elements) {
+      if (element instanceof Picture image && !image.url().isEmpty()
+          && ImageLayout.intersects(originY + image.y(), image.height(), top, bottom)) {
+        urls.add(image.url());
+      }
+    }
+  }
+
   public void render(GuiGraphics graphics, int x, int originY, int top, int bottom) {
     for (Element element : elements) {
       int y = originY + element.y();
@@ -228,9 +237,12 @@ public final class MarkdownView {
         image.sourceWidth(), image.sourceHeight());
     } else {
       if (!image.url().isEmpty() && !PreviewLoader.isLoading(image.url())
-          && !PreviewLoader.hasFailed(image.url())) PreviewLoader.loadAsync(image.url(), null);
+          && !PreviewLoader.hasFailed(image.url()) && !PreviewLoader.hasDeferred(image.url())) {
+        PreviewLoader.loadAsync(image.url(), null);
+      }
       String key = image.url().isEmpty() ? "screen.openst_downloader.no_preview"
         : PreviewLoader.hasFailed(image.url()) ? "screen.openst_downloader.image_retry"
+        : PreviewLoader.hasDeferred(image.url()) ? "screen.openst_downloader.image_deferred"
         : "screen.openst_downloader.loading_preview";
       graphics.drawString(font, Component.translatable(key), x + image.x(), y, 0xFF888888);
       int captionY = y + LINE_HEIGHT;
@@ -241,11 +253,13 @@ public final class MarkdownView {
     }
   }
 
-  public String failedImageAt(double x, double y) {
+  public String retryImageAt(double x, double y) {
     for (Element element : elements) {
       if (element instanceof Picture image && x >= image.x() && x < image.x() + image.width()
           && y >= image.y() && y < image.y() + image.height()
-          && PreviewLoader.hasFailed(image.url())) return image.url();
+          && (PreviewLoader.hasFailed(image.url()) || PreviewLoader.hasDeferred(image.url()))) {
+        return image.url();
+      }
     }
     return null;
   }

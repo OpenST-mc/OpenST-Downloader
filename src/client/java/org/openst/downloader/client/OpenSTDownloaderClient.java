@@ -56,6 +56,13 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
     dataManager = new DataManager();
     cacheManager = new CacheManager();
     downloadManager = new DownloadManager(cacheManager.getSchematicsDir());
+    ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+      try {
+        PreviewLoader.shutdown();
+      } finally {
+        downloadManager.shutdown();
+      }
+    });
 
     ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 

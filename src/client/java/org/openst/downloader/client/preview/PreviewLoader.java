@@ -4,14 +4,11 @@ import com.mojang.blaze3d.platform.NativeImage;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -26,16 +23,11 @@ public final class PreviewLoader {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(PreviewLoader.class);
   private static final AtomicLong NEXT_ID = new AtomicLong();
-  private static final ExecutorService WORKERS = Executors.newFixedThreadPool(2, task -> {
-    Thread worker = new Thread(task, "openst-preview");
-    worker.setDaemon(true);
-    return worker;
-  });
   private static final Map<ResourceLocation, Texture> SIZES = new ConcurrentHashMap<>();
-  private static final Map<PreviewCache.Pending, AtomicReference<NativeImage>> READY =
-    new ConcurrentHashMap<>();
   private static final PreviewCache<Texture> CACHE =
     new PreviewCache<>(16, 16L * 1024 * 1024, PreviewLoader::release);
+  private static final PreviewWork<NativeImage> WORK = new PreviewWork<>(CACHE, NativeImage::close,
+    task -> Minecraft.getInstance().execute(task), PreviewDownload::cancelAll);
 
   private PreviewLoader() {}
 
@@ -66,6 +58,14 @@ public final class PreviewLoader {
     return CACHE.hasFailed(url);
   }
 
+  public static boolean hasDeferred(String url) {
+    return CACHE.hasDeferred(url);
+  }
+
+  public static void setVisibleUrls(Set<String> urls) {
+    CACHE.setVisibleUrls(urls);
+  }
+
   public static long revision() {
     return CACHE.revision();
   }
@@ -82,37 +82,14 @@ public final class PreviewLoader {
     if (url == null || url.isBlank()) return;
     PreviewCache.Pending pending = CACHE.begin(url, callback, retry);
     if (pending == null) return;
-    CompletableFuture.runAsync(() -> {
-      NativeImage image = null;
-      try {
-        if (!CACHE.isCurrent(url, pending)) return;
-        byte[] bytes = PreviewDownload.download(url);
-        if (!CACHE.isCurrent(url, pending)) return;
-        image = decodeImage(bytes);
-        AtomicReference<NativeImage> ready = new AtomicReference<>(image);
-        READY.put(pending, ready);
-        image = null;
-        if (!CACHE.isCurrent(url, pending)) {
-          disposeReady(pending, ready);
-          return;
-        }
-        try {
-          Minecraft.getInstance().execute(() -> upload(url, pending, ready));
-        } catch (RuntimeException e) {
-          disposeReady(pending, ready);
-          throw e;
-        }
-      } catch (Exception e) {
-        throw new CompletionException(e);
-      } finally {
-        if (image != null) image.close();
+    WORK.submit(url, pending, () -> {
+      byte[] bytes = PreviewDownload.download(url);
+      if (Thread.currentThread().isInterrupted() || !CACHE.isCurrent(url, pending)) {
+        throw new InterruptedIOException("Preview request cancelled");
       }
-    }, WORKERS).whenComplete((ignored, failure) -> {
-      if (failure != null) {
-        LOGGER.warn("Preview load failed: {}", url, failure);
-        Minecraft.getInstance().execute(() -> CACHE.fail(url, pending));
-      }
-    });
+      return decodeImage(bytes);
+    }, image -> upload(url, pending, image),
+      failure -> LOGGER.warn("Preview load failed: {}", url, failure));
   }
 
   static NativeImage decodeImage(byte[] bytes) throws IOException {
@@ -155,15 +132,7 @@ public final class PreviewLoader {
     }
   }
 
-  private static void upload(String url, PreviewCache.Pending pending,
-      AtomicReference<NativeImage> ready) {
-    NativeImage image = ready.getAndSet(null);
-    READY.remove(pending, ready);
-    if (image == null) return;
-    if (!CACHE.isCurrent(url, pending)) {
-      image.close();
-      return;
-    }
+  private static void upload(String url, PreviewCache.Pending pending, NativeImage image) {
     DynamicTexture texture = null;
     try {
       TextureManager manager = Minecraft.getInstance().getTextureManager();
@@ -177,11 +146,14 @@ public final class PreviewLoader {
       Texture published = new Texture(id, width, height, manager);
       SIZES.put(id, published);
       CACHE.succeed(url, pending, published, (long) width * height);
-    } catch (RuntimeException e) {
-      if (texture != null) texture.close();
-      else image.close();
+    } catch (RuntimeException | Error e) {
+      try {
+        if (texture != null) texture.close();
+        else image.close();
+      } finally {
+        CACHE.fail(url, pending);
+      }
       LOGGER.warn("Preview texture upload failed: {}", url, e);
-      CACHE.fail(url, pending);
     }
   }
 
@@ -193,15 +165,7 @@ public final class PreviewLoader {
     else client.execute(release);
   }
 
-  private static void disposeReady(PreviewCache.Pending pending,
-      AtomicReference<NativeImage> ready) {
-    READY.remove(pending, ready);
-    NativeImage image = ready.getAndSet(null);
-    if (image != null) image.close();
-  }
-
-  public static void clearCache(TextureManager manager) {
-    CACHE.clear();
-    READY.forEach(PreviewLoader::disposeReady);
+  public static void shutdown() {
+    WORK.shutdown();
   }
 }

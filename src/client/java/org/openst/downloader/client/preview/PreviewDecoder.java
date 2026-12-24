@@ -6,6 +6,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
@@ -79,38 +81,86 @@ final class PreviewDecoder {
   }
 
   private static byte[] decodeWebp(byte[] bytes) throws IOException {
+    return decodeWebp(bytes, List.of(decoderExecutable().toString()), 15_000, null);
+  }
+
+  static byte[] decodeWebp(byte[] bytes, List<String> command, long timeoutMillis, Path directory)
+      throws IOException {
     checkWebpDimensions(bytes);
-    Path input = Files.createTempFile("openst-preview-", ".webp");
+    Path input = temporaryFile(directory, ".webp");
     Path output = null;
     Process process = null;
+    Throwable failure = null;
+    boolean interrupted = false;
     try {
-      output = Files.createTempFile("openst-preview-", ".png");
+      output = temporaryFile(directory, ".png");
       Files.write(input, bytes);
-      process = new ProcessBuilder(decoderExecutable().toString(), input.toString(),
-        "-quiet", "-o", output.toString())
+      List<String> arguments = new ArrayList<>(command.size() + 4);
+      arguments.addAll(command);
+      arguments.add(input.toString());
+      arguments.add("-quiet");
+      arguments.add("-o");
+      arguments.add(output.toString());
+      process = new ProcessBuilder(arguments)
         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-      if (!process.waitFor(15, TimeUnit.SECONDS)) {
+      process.getOutputStream().close();
+      if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
         throw new IOException("WebP decoder timed out");
       }
       if (process.exitValue() != 0) throw new IOException("WebP decoder failed");
       if (Files.size(output) > MAX_BYTES) throw new IOException("Decoded image exceeds byte limit");
       return prepare(Files.readAllBytes(output));
     } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("WebP decoding interrupted", e);
+      interrupted = true;
+      IOException cancelled = new IOException("WebP decoding interrupted", e);
+      failure = cancelled;
+      throw cancelled;
+    } catch (IOException | RuntimeException | Error e) {
+      failure = e;
+      throw e;
     } finally {
+      // 先回收进程、独立清理两个文件，最后恢复中断；否则 Windows 文件仍被子进程占用。
+      interrupted |= Thread.interrupted();
+      IOException cleanup = null;
       if (process != null && process.isAlive()) {
         process.destroyForcibly();
-        try {
-          process.waitFor(2, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (process.isAlive()) {
+          long remaining = deadline - System.nanoTime();
+          if (remaining <= 0) break;
+          try {
+            process.waitFor(remaining, TimeUnit.NANOSECONDS);
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
         }
+        if (process.isAlive()) cleanup = new IOException("WebP decoder did not terminate");
       }
-      Files.deleteIfExists(input);
-      if (output != null) Files.deleteIfExists(output);
+      cleanup = deleteTemporary(input, cleanup);
+      cleanup = deleteTemporary(output, cleanup);
+      if (interrupted) Thread.currentThread().interrupt();
+      if (cleanup != null) {
+        if (failure != null) failure.addSuppressed(cleanup);
+        else throw cleanup;
+      }
     }
+  }
+
+  private static Path temporaryFile(Path directory, String suffix) throws IOException {
+    return directory == null ? Files.createTempFile("openst-preview-", suffix)
+      : Files.createTempFile(directory, "openst-preview-", suffix);
+  }
+
+  private static IOException deleteTemporary(Path path, IOException failure) {
+    if (path == null) return failure;
+    try {
+      Files.deleteIfExists(path);
+    } catch (IOException e) {
+      if (failure == null) return e;
+      failure.addSuppressed(e);
+    }
+    return failure;
   }
 
   static synchronized Path decoderExecutable() throws IOException {

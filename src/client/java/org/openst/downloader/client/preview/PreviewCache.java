@@ -12,6 +12,11 @@ import java.util.function.Consumer;
 final class PreviewCache<T> {
   static final class Pending {
     private final List<Runnable> callbacks = new ArrayList<>();
+    private final boolean retry;
+
+    private Pending(boolean retry) {
+      this.retry = retry;
+    }
   }
 
   private record Value<T>(T resource, long weight) {}
@@ -24,6 +29,9 @@ final class PreviewCache<T> {
   private final LinkedHashMap<String, Value<T>> values = new LinkedHashMap<>(16, .75f, true);
   private final Map<String, Pending> pending = new HashMap<>();
   private final Set<String> failed = new HashSet<>();
+  private final Map<String, Long> deferred = new HashMap<>();
+  private Set<String> visible;
+  private boolean stopped;
   private long weight;
   private long revision;
 
@@ -33,25 +41,34 @@ final class PreviewCache<T> {
     this.release = release;
   }
 
+  synchronized void setVisibleUrls(Set<String> urls) {
+    if (stopped || urls.equals(visible)) return;
+    visible = Set.copyOf(urls);
+    deferred.clear();
+    revision++;
+  }
+
   synchronized Pending begin(String url, Runnable callback, boolean retry) {
+    if (stopped || (visible != null && !visible.contains(url))) return null;
     Pending current = pending.get(url);
     if (current != null) {
       if (callback != null) current.callbacks.add(callback);
       return null;
     }
-    if (!retry && (values.containsKey(url) || failed.contains(url))) {
+    if (!retry && (values.containsKey(url) || failed.contains(url) || deferred.containsKey(url))) {
       if (callback != null) notifyCallback(callback);
       return null;
     }
     failed.remove(url);
-    Pending next = new Pending();
+    deferred.remove(url);
+    Pending next = new Pending(retry);
     if (callback != null) next.callbacks.add(callback);
     pending.put(url, next);
     return next;
   }
 
   synchronized boolean isCurrent(String url, Pending token) {
-    return pending.get(url) == token;
+    return token != null && pending.get(url) == token;
   }
 
   synchronized void succeed(String url, Pending token, T resource, long size) {
@@ -59,16 +76,61 @@ final class PreviewCache<T> {
       release.accept(resource);
       return;
     }
-    Value<T> old = values.put(url, new Value<>(resource, size));
-    weight += size;
+    if (visible != null && !visible.contains(url)) {
+      release.accept(resource);
+      finish(url, token, false);
+      return;
+    }
+    if (!canAdmit(url, size, token.retry)) {
+      // 当前视口已满时拒绝新准入，而不是逐帧互相淘汰、重复下载。
+      deferred.put(url, size);
+      release.accept(resource);
+      finish(url, token, false);
+      return;
+    }
+    Value<T> old = values.remove(url);
     if (old != null) dispose(old);
-    while (values.size() > limit || weight > weightLimit) {
-      var iterator = values.entrySet().iterator();
-      Value<T> removed = iterator.next().getValue();
+    evictFor(url, size, false);
+    if (token.retry) evictFor(url, size, true);
+    values.put(url, new Value<>(resource, size));
+    weight += size;
+    deferred.remove(url);
+    // 仅重新开放按已知尺寸确实能放下的项，避免空间释放后继续永久暂缓或再次抖动。
+    deferred.entrySet().removeIf(entry -> canAdmit(entry.getKey(), entry.getValue(), false));
+    finish(url, token, false);
+  }
+
+  private boolean canAdmit(String url, long size, boolean includeVisible) {
+    Value<T> old = values.get(url);
+    long neededWeight = weight + size - (old == null ? 0 : old.weight());
+    int neededCount = values.size() + (old == null ? 1 : 0);
+    for (var entry : values.entrySet()) {
+      if (neededWeight <= weightLimit && neededCount <= limit) break;
+      if (canEvict(entry.getKey(), url, includeVisible)) {
+        neededWeight -= entry.getValue().weight();
+        neededCount--;
+      }
+    }
+    return neededWeight <= weightLimit && neededCount <= limit;
+  }
+
+  private void evictFor(String url, long size, boolean includeVisible) {
+    var iterator = values.entrySet().iterator();
+    while ((values.size() >= limit || weight + size > weightLimit) && iterator.hasNext()) {
+      var entry = iterator.next();
+      if (!canEvict(entry.getKey(), url, includeVisible)) continue;
+      Value<T> removed = entry.getValue();
+      if (visible != null && visible.contains(entry.getKey())) {
+        deferred.put(entry.getKey(), removed.weight());
+      }
       iterator.remove();
       dispose(removed);
     }
-    finish(url, token, false);
+  }
+
+  private boolean canEvict(String candidate, String incoming, boolean includeVisible) {
+    return !candidate.equals(incoming)
+      && (includeVisible || visible == null || !visible.contains(candidate));
   }
 
   synchronized void fail(String url, Pending token) {
@@ -96,6 +158,10 @@ final class PreviewCache<T> {
     return failed.contains(url);
   }
 
+  synchronized boolean hasDeferred(String url) {
+    return deferred.containsKey(url);
+  }
+
   synchronized long revision() {
     return revision;
   }
@@ -103,15 +169,21 @@ final class PreviewCache<T> {
   synchronized void clear() {
     pending.clear();
     failed.clear();
+    deferred.clear();
     for (Value<T> value : values.values()) dispose(value);
     values.clear();
     revision++;
   }
 
+  synchronized void shutdown() {
+    stopped = true;
+    clear();
+  }
+
   private static void notifyCallback(Runnable callback) {
     try {
       callback.run();
-    } catch (RuntimeException e) {
+    } catch (Throwable e) {
       LOGGER.log(System.Logger.Level.WARNING, "Preview callback failed", e);
     }
   }

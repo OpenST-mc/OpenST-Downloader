@@ -12,7 +12,9 @@ import org.openst.downloader.client.preview.PreviewLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -38,6 +40,7 @@ public class OpenSTScreen extends Screen {
 
   private final ScreenState state;
   private final DownloadManager downloadManager;
+  private final Set<String> visibleImages = new HashSet<>();
 
   private EditBox searchField;
   private Button prevBtn, nextBtn, downloadBtn, feedbackBtn, closeBtn, retryBtn, clearTagBtn, settingsBtn;
@@ -114,6 +117,7 @@ public class OpenSTScreen extends Screen {
   }
 
   private void closeDetail() {
+    PreviewLoader.setVisibleUrls(Set.of());
     state.setSelectedEntry(null); detailScroll = 0; detailOpen = false;
     lastDetail = null;
     markdownView = null;
@@ -235,11 +239,13 @@ public class OpenSTScreen extends Screen {
 
   private void prepareDetail(MachineEntry entry, int innerWidth) {
     if (entry != lastDetail || markdownView == null) {
-      if (entry != lastDetail) detailScroll = 0;
+      if (entry != lastDetail) {
+        detailScroll = 0;
+        PreviewLoader.setVisibleUrls(Set.of());
+      }
       lastDetail = entry;
       detailWidth = -1;
       previewUrl = UrlBuilder.buildPreviewUrl(entry);
-      if (!previewUrl.isEmpty()) PreviewLoader.loadAsync(previewUrl, null);
       markdownView = new MarkdownView(font, MarkdownRenderer.render(entry.getDescription()),
         path -> UrlBuilder.resolveImageUrl(entry, path));
     }
@@ -271,6 +277,18 @@ public class OpenSTScreen extends Screen {
     int visibleHeight = Math.max(1, viewportBottom - viewportTop);
     int maxScroll = Math.max(0, totalHeight - visibleHeight);
     detailScroll = clamp(detailScroll, 0, maxScroll);
+    int previewY = viewportTop - detailScroll + headerHeight;
+    markdownX = px + pad;
+    markdownY = previewY + previewHeight;
+    visibleImages.clear();
+    if (!previewUrl.isEmpty()
+        && ImageLayout.intersects(previewY, 150, viewportTop, viewportBottom)) {
+      visibleImages.add(previewUrl);
+    }
+    markdownView.collectVisibleImages(visibleImages, markdownY, viewportTop, viewportBottom);
+    PreviewLoader.setVisibleUrls(visibleImages);
+    // 可见集合改变会撤销旧图片的保护，绘制前刷新可能失效的纹理快照。
+    markdownView.height(innerW);
 
     g.fill(0, 0, width, height, 0xFF000000);
     g.fill(px, py, px + pw, py + ph, 0xFF1E1E1E);
@@ -296,9 +314,6 @@ public class OpenSTScreen extends Screen {
     drawDiv(g, px + pad, px + pw - pad, y + 1);
     y += 5;
     renderPreview(g, px + pad, y, innerW);
-    y += previewHeight;
-    markdownX = px + pad;
-    markdownY = y;
     markdownView.render(g, markdownX, markdownY, viewportTop, viewportBottom);
     g.disableScissor();
 
@@ -359,12 +374,15 @@ public class OpenSTScreen extends Screen {
         previewSize, sourceWidth, sourceHeight);
     } else {
       if (!previewUrl.isEmpty() && !PreviewLoader.isLoading(previewUrl)
-          && !PreviewLoader.hasFailed(previewUrl)) PreviewLoader.loadAsync(previewUrl, null);
+          && !PreviewLoader.hasFailed(previewUrl) && !PreviewLoader.hasDeferred(previewUrl)) {
+        PreviewLoader.loadAsync(previewUrl, null);
+      }
       String key = previewUrl.isEmpty() ? "screen.openst_downloader.no_preview"
         : PreviewLoader.hasFailed(previewUrl) ? "screen.openst_downloader.preview_failed"
+        : PreviewLoader.hasDeferred(previewUrl) ? "screen.openst_downloader.image_deferred"
         : "screen.openst_downloader.loading_preview";
       graphics.drawString(font, Component.translatable(key), x, y, 0xFF888888);
-      if (PreviewLoader.hasFailed(previewUrl)
+      if ((PreviewLoader.hasFailed(previewUrl) || PreviewLoader.hasDeferred(previewUrl))
           && y + 18 >= viewportTop && y + 38 <= viewportBottom) {
         retryBtn.setPosition(x + (contentWidth - 50) / 2, y + 18);
         retryBtn.visible = true;
@@ -431,7 +449,7 @@ public class OpenSTScreen extends Screen {
       Style style = markdownStyleAt(mx, my);
       if (style != null && handleComponentClicked(style)) return true;
       if (markdownView != null && my >= viewportTop && my < viewportBottom) {
-        String image = markdownView.failedImageAt(mx - markdownX, my - markdownY);
+        String image = markdownView.retryImageAt(mx - markdownX, my - markdownY);
         if (image != null) {
           PreviewLoader.retry(image);
           return true;
@@ -522,6 +540,7 @@ public class OpenSTScreen extends Screen {
   @Override
   public void removed() {
     super.removed();
+    PreviewLoader.setVisibleUrls(Set.of());
     if (pendingSearch != null) pendingSearch.cancel(false);
     if (debouncer != null) debouncer.shutdownNow();
   }
