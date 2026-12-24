@@ -8,7 +8,21 @@ on: [pull_request, push,workflow_dispatch]
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-x64
+            runner: ubuntu-24.04
+          - platform: windows-x64
+            runner: windows-2025
+          - platform: macos-x64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
       - name: checkout repository
         uses: actions/checkout@v6
@@ -20,11 +34,30 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
       - name: make gradle wrapper executable
+        if: runner.os != 'Windows'
         run: chmod +x ./gradlew
-      - name: build
-        run: ./gradlew build
+      - name: full build and all contracts including WebP (Linux)
+        if: runner.os == 'Linux'
+        run: ./gradlew build --continue --stacktrace --no-daemon
+      - name: full build and all contracts including WebP (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\gradlew.bat build --continue --stacktrace --no-daemon
+      # Precomp 0.4.7 没有官方 macOS 工具，不能把可移植检查声称为完整原生下载链验证。
+      - name: portable contracts including real WebP and remapJar (macOS, no Precomp tool)
+        if: runner.os == 'macOS'
+        run: ./gradlew portableCheck remapJar --continue --stacktrace --no-daemon
       - name: capture build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Artifacts
+          name: Artifacts-${{ matrix.platform }}
           path: build/libs/
+      - name: capture check reports even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: CheckReports-${{ matrix.platform }}
+          path: |
+            build/reports/
+            build/test-results/
+          if-no-files-found: warn
