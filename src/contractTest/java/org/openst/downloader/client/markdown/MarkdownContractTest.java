@@ -12,7 +12,6 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import org.openst.downloader.client.markdown.MarkdownRenderer.Alignment;
@@ -21,17 +20,15 @@ import org.openst.downloader.client.markdown.MarkdownRenderer.MdBlock.CodeBlock;
 import org.openst.downloader.client.markdown.MarkdownRenderer.MdBlock.ImageBlock;
 import org.openst.downloader.client.markdown.MarkdownRenderer.MdBlock.TableBlock;
 import org.openst.downloader.client.markdown.MarkdownRenderer.MdBlock.TextBlock;
+import org.openst.downloader.client.platform.PlatformText;
+import org.openst.downloader.util.Threads;
 
 public final class MarkdownContractTest {
   public static void main(String[] args) throws Exception {
     // 保留解析的五秒截止时间，但不把 Minecraft 聊天组件和解析器类初始化算进去。
     Class.forName(MarkdownRenderer.class.getName());
     Component.literal("").getString();
-    var worker = Executors.newSingleThreadExecutor(task -> {
-      Thread thread = new Thread(task, "markdown-contract");
-      thread.setDaemon(true);
-      return thread;
-    });
+    var worker = Executors.newSingleThreadExecutor(Threads.daemonFactory("markdown-contract-"));
     try {
       worker.submit(() -> {
         keepsListAndNestedInlineStyles();
@@ -135,6 +132,11 @@ public final class MarkdownContractTest {
     styled(component, "site", style -> style.isBold() && style.isUnderlined()
       && url(style, "https://example.invalid/a_(b)?x=1&y=2"));
     styled(component, "reference", style -> url(style, "http://example.invalid/reference"));
+    Component spaced = textBlocks(MarkdownRenderer.render(
+      "[spaces](<https://example.invalid/a b>) [encoded](https://example.invalid/a%20b)"))
+      .get(0).component();
+    styled(spaced, "spaces", style -> url(style, "https://example.invalid/a%20b"));
+    styled(spaced, "encoded", style -> url(style, "https://example.invalid/a%20b"));
     styled(component, "before ", style -> style.getClickEvent() == null);
     styled(component, " after ", style -> style.getClickEvent() == null);
     Component unsafe = textBlocks(MarkdownRenderer.render(
@@ -263,9 +265,7 @@ public final class MarkdownContractTest {
   }
 
   private static boolean url(Style style, String destination) {
-    ClickEvent click = style.getClickEvent();
-    return click != null && click.getAction() == ClickEvent.Action.OPEN_URL
-      && destination.equals(click.getValue());
+    return destination.equals(PlatformText.linkTarget(style.getClickEvent()));
   }
 
   private static List<TextBlock> textBlocks(List<MdBlock> blocks) {
@@ -300,7 +300,11 @@ public final class MarkdownContractTest {
         styles.add(style);
       }
       return Optional.<Void>empty();
+    //? if >=26.4 {
+    /*}, null, Style.EMPTY);
+    *///?} else {
     }, Style.EMPTY);
+    //?}
     int start = component.getString().indexOf(text);
     check(start >= 0, "Missing styled text: " + text);
     for (int i = start; i < start + text.length(); i++) {

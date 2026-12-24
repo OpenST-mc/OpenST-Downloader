@@ -3,18 +3,19 @@ package org.openst.downloader.client.config;
 import java.io.IOException;
 import java.util.function.Consumer;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
+import org.openst.downloader.client.platform.PlatformScreen;
+import org.openst.downloader.client.platform.PlatformWidgets;
+import org.openst.downloader.client.platform.UiCanvas;
+import org.openst.downloader.client.platform.PlatformClient;
 import org.openst.downloader.config.DownloaderConfig;
 import org.openst.downloader.config.DownloaderConfig.Values;
 
-public final class DownloaderSettingsScreen extends Screen {
+public final class DownloaderSettingsScreen extends PlatformScreen {
   private static final String OPTION = "text.config.openst-downloader.option.";
   private static final String SETTINGS = "screen.openst_downloader.settings.";
   private static final String[] FIELDS = {
@@ -70,22 +71,22 @@ public final class DownloaderSettingsScreen extends Screen {
     text(3, downloadPath, value -> downloadPath = value);
     toggle(4, proxyEnabled, value -> proxyEnabled = value);
     // 旧配置的未知代理类型仍按 HTTP 使用；未操作此控件时保留原始值。
-    addRenderableWidget(CycleButton.<String>builder(Component::literal)
+    addRenderableWidget(PlatformWidgets.<String>cycleBuilder(Component::literal,
+        "SOCKS".equalsIgnoreCase(proxyType) ? "SOCKS" : "HTTP")
       .withValues("HTTP", "SOCKS")
-      .withInitialValue("SOCKS".equalsIgnoreCase(proxyType) ? "SOCKS" : "HTTP")
-      .displayOnlyValue().withTooltip(value -> Tooltip.create(explanation(5)))
-      .create(inputX(), rowY(5), inputWidth(), 20, label(5),
+      .displayOnlyValue()
+      .create(inputX(), rowY(5), inputWidth(), 20, explanation(5),
         (button, value) -> proxyType = value));
     text(6, proxyHost, value -> proxyHost = value);
     portBox = text(7, proxyPort, value -> proxyPort = value);
 
     int buttonWidth = (formWidth - 8) / 3;
     int buttonY = top + 194;
-    addRenderableWidget(Button.builder(Component.translatable(SETTINGS + "save"), b -> save())
+    addRenderableWidget(PlatformWidgets.button(Component.translatable(SETTINGS + "save"), b -> save())
       .bounds(left, buttonY, buttonWidth, 20).build());
-    addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> onClose())
+    addRenderableWidget(PlatformWidgets.button(Component.translatable("gui.cancel"), b -> onClose())
       .bounds(left + buttonWidth + 4, buttonY, buttonWidth, 20).build());
-    addRenderableWidget(Button.builder(Component.translatable(SETTINGS + "defaults"), b -> {
+    addRenderableWidget(PlatformWidgets.button(Component.translatable(SETTINGS + "defaults"), b -> {
       setDraft(DownloaderConfig.defaults());
       error = null;
       rebuildWidgets();
@@ -93,22 +94,20 @@ public final class DownloaderSettingsScreen extends Screen {
   }
 
   private EditBox text(int row, String value, Consumer<String> responder) {
-    EditBox box = new EditBox(font, inputX(), rowY(row), inputWidth(), 20, label(row));
+    EditBox box = new EditBox(font, inputX(), rowY(row), inputWidth(), 20, explanation(row));
     // 原有长地址和路径不能被 EditBox 默认的 32 字符上限静默截断。
     box.setMaxLength(Integer.MAX_VALUE);
     box.setValue(value);
     box.setResponder(responder);
-    box.setTooltip(Tooltip.create(explanation(row)));
     return addRenderableWidget(box);
   }
 
   private CycleButton<Boolean> toggle(int row, boolean value, Consumer<Boolean> responder) {
-    return addRenderableWidget(CycleButton.booleanBuilder(
+    return addRenderableWidget(PlatformWidgets.booleanBuilder(
         Component.translatable("text.config.openst-downloader.boolean.true"),
-        Component.translatable("text.config.openst-downloader.boolean.false"))
-      .withInitialValue(value).displayOnlyValue()
-      .withTooltip(next -> Tooltip.create(explanation(row)))
-      .create(inputX(), rowY(row), inputWidth(), 20, label(row),
+        Component.translatable("text.config.openst-downloader.boolean.false"), value)
+      .displayOnlyValue()
+      .create(inputX(), rowY(row), inputWidth(), 20, explanation(row),
         (button, next) -> responder.accept(next)));
   }
 
@@ -140,9 +139,8 @@ public final class DownloaderSettingsScreen extends Screen {
       // 保留输入并指向具体字段，让用户直接修正而不是丢弃整个草稿。
     }
     error = Component.translatable(SETTINGS + "error." + field);
-    setInitialFocus(box);
-    box.moveCursorToEnd(false);
-    box.setHighlightPos(0);
+    focusWidget(box);
+    PlatformWidgets.selectAll(box);
     triggerImmediateNarration(false);
     return null;
   }
@@ -171,28 +169,32 @@ public final class DownloaderSettingsScreen extends Screen {
 
   @Override
   public void onClose() {
-    minecraft.setScreen(parent);
+    PlatformClient.setScreen(minecraft, parent);
   }
 
   @Override
-  public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-    super.render(graphics, mouseX, mouseY, delta);
-    graphics.drawCenteredString(font, title, width / 2, top - 14, 0xFFFFFF);
+  public void renderUi(UiCanvas graphics, int mouseX, int mouseY, float delta) {
+    super.renderUi(graphics, mouseX, mouseY, delta);
+    graphics.drawCenteredString(font, title, width / 2, top - 14, 0xFFFFFFFF);
+    int hoveredRow = -1;
     for (int row = 0; row < FIELDS.length; row++) {
       String text = label(row).getString();
       if (font.width(text) > labelWidth) {
         text = font.plainSubstrByWidth(text, labelWidth - font.width("...")) + "...";
       }
-      graphics.drawString(font, text, left, rowY(row) + 6, 0xFFFFFF);
-      if (mouseX >= left && mouseX < inputX() - 4
+      graphics.drawString(font, text, left, rowY(row) + 6, 0xFFFFFFFF);
+      if (mouseX >= left && mouseX < left + formWidth
           && mouseY >= rowY(row) && mouseY < rowY(row) + 20) {
-        setTooltipForNextRenderPass(explanation(row));
+        hoveredRow = row;
       }
     }
     graphics.drawWordWrap(font, Component.translatable(SETTINGS + "restart"),
-      left, top + 162, formWidth, 0xCCCCCC);
+      left, top + 162, formWidth, 0xFFCCCCCC);
     if (error != null) {
-      graphics.drawString(font, error, left, top + 183, 0xFF7777);
+      graphics.drawString(font, error, left, top + 183, 0xFFFF7777);
+    }
+    if (hoveredRow >= 0) {
+      graphics.renderTooltip(font, explanation(hoveredRow), mouseX, mouseY);
     }
   }
 }

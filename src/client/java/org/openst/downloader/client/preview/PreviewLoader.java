@@ -5,45 +5,28 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.client.renderer.texture.TextureManager;
-import net.minecraft.resources.ResourceLocation;
+import org.openst.downloader.client.platform.PlatformTextures;
+import org.openst.downloader.client.platform.PreviewTexture;
 import org.lwjgl.system.MemoryUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public final class PreviewLoader {
-  private record Texture(ResourceLocation id, int width, int height, TextureManager manager) {}
-
   private static final Logger LOGGER = LoggerFactory.getLogger(PreviewLoader.class);
   private static final AtomicLong NEXT_ID = new AtomicLong();
-  private static final Map<ResourceLocation, Texture> SIZES = new ConcurrentHashMap<>();
-  private static final PreviewCache<Texture> CACHE =
-    new PreviewCache<>(16, 16L * 1024 * 1024, PreviewLoader::release);
+  private static final PreviewCache<PreviewTexture> CACHE =
+    new PreviewCache<>(16, 16L * 1024 * 1024, PreviewTexture::close);
   private static final PreviewWork<NativeImage> WORK = new PreviewWork<>(CACHE, NativeImage::close,
     task -> Minecraft.getInstance().execute(task), PreviewDownload::cancelAll);
 
   private PreviewLoader() {}
 
-  public static ResourceLocation getTexture(String url) {
-    Texture texture = CACHE.get(url);
-    return texture == null ? null : texture.id();
-  }
-
-  public static int getTextureWidth(ResourceLocation id) {
-    Texture texture = SIZES.get(id);
-    return texture == null ? 0 : texture.width();
-  }
-
-  public static int getTextureHeight(ResourceLocation id) {
-    Texture texture = SIZES.get(id);
-    return texture == null ? 0 : texture.height();
+  public static PreviewTexture getTexture(String url) {
+    return CACHE.get(url);
   }
 
   public static boolean isLoaded(String url) {
@@ -120,9 +103,7 @@ public final class PreviewLoader {
       for (int y = 0; y < height; y++) {
         source.getRGB(0, y, width, 1, row, 0, width);
         for (int x = 0; x < width; x++) {
-          int argb = row[x];
-          int abgr = (argb & 0xff00ff00) | ((argb >>> 16) & 255) | ((argb & 255) << 16);
-          image.setPixelRGBA(x, y, abgr);
+          PlatformTextures.setArgb(image, x, y, row[x]);
         }
       }
       return image;
@@ -133,36 +114,18 @@ public final class PreviewLoader {
   }
 
   private static void upload(String url, PreviewCache.Pending pending, NativeImage image) {
-    DynamicTexture texture = null;
+    PreviewTexture texture = null;
     try {
-      TextureManager manager = Minecraft.getInstance().getTextureManager();
-      ResourceLocation id = ResourceLocation.fromNamespaceAndPath(
-        "openst_downloader", "preview/" + NEXT_ID.incrementAndGet());
-      int width = image.getWidth();
-      int height = image.getHeight();
-      texture = new DynamicTexture(image);
-      manager.register(id, texture);
-      texture.setFilter(true, false);
-      Texture published = new Texture(id, width, height, manager);
-      SIZES.put(id, published);
-      CACHE.succeed(url, pending, published, (long) width * height);
-    } catch (RuntimeException | Error e) {
+      texture = PlatformTextures.upload(image, "preview/" + NEXT_ID.incrementAndGet());
+      CACHE.succeed(url, pending, texture, (long) texture.width() * texture.height());
+    } catch (RuntimeException | Error error) {
       try {
         if (texture != null) texture.close();
-        else image.close();
       } finally {
         CACHE.fail(url, pending);
       }
-      LOGGER.warn("Preview texture upload failed: {}", url, e);
+      LOGGER.warn("Preview texture upload failed: {}", url, error);
     }
-  }
-
-  private static void release(Texture texture) {
-    SIZES.remove(texture.id());
-    Minecraft client = Minecraft.getInstance();
-    Runnable release = () -> texture.manager().release(texture.id());
-    if (client.isSameThread()) release.run();
-    else client.execute(release);
   }
 
   public static void shutdown() {

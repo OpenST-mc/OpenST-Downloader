@@ -8,13 +8,14 @@ import java.util.Set;
 import java.util.function.Function;
 
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.FormattedCharSequence;
+import org.openst.downloader.client.platform.PlatformText;
 import org.openst.downloader.client.preview.ImageLayout;
 import org.openst.downloader.client.preview.PreviewLoader;
+import org.openst.downloader.client.platform.PreviewTexture;
+import org.openst.downloader.client.platform.UiCanvas;
 
 public final class MarkdownView {
   private static final int LINE_HEIGHT = 12;
@@ -45,7 +46,7 @@ public final class MarkdownView {
   }
 
   private record Picture(String url, String alt, int x, int y, int width, int height,
-      ResourceLocation texture, int sourceWidth, int sourceHeight, ImageLayout.Size size)
+      PreviewTexture texture, int sourceWidth, int sourceHeight, ImageLayout.Size size)
       implements Element {
   }
 
@@ -74,32 +75,31 @@ public final class MarkdownView {
     elements.clear();
     int y = 0;
     for (var block : blocks) {
-      y = switch (block) {
-        case MarkdownRenderer.MdBlock.TextBlock text -> {
-          int inset = indent(text.indent()) + (text.quote() ? 6 : 0);
-          yield addText(text.component(), inset, Math.max(1, width - inset), y, text.quote());
-        }
-        case MarkdownRenderer.MdBlock.ImageBlock image -> {
-          int inset = indent(image.indent());
-          String url = imageUrls.get(image.url());
-          ResourceLocation texture = PreviewLoader.getTexture(url);
-          int sourceWidth = texture == null ? 0 : PreviewLoader.getTextureWidth(texture);
-          int sourceHeight = texture == null ? 0 : PreviewLoader.getTextureHeight(texture);
-          ImageLayout.Size size = texture == null ? null
-            : ImageLayout.fit(sourceWidth, sourceHeight, Math.max(1, width - inset), IMAGE_HEIGHT);
-          elements.add(new Picture(url, image.alt(), inset, y, width - inset, IMAGE_HEIGHT,
-            texture, sourceWidth, sourceHeight, size));
-          yield y + IMAGE_HEIGHT + 8;
-        }
-        case MarkdownRenderer.MdBlock.CodeBlock code -> addCode(code, y);
-        case MarkdownRenderer.MdBlock.RuleBlock rule -> {
-          int inset = indent(rule.indent());
-          elements.add(new Rule(inset, y + 3, width - inset, 1));
-          yield y + 8;
-        }
-        case MarkdownRenderer.MdBlock.TableBlock table -> addTable(table, y);
-        case MarkdownRenderer.MdBlock.GapBlock gap -> y + gap.height();
-      };
+      if (block instanceof MarkdownRenderer.MdBlock.TextBlock text) {
+        int inset = indent(text.indent()) + (text.quote() ? 6 : 0);
+        y = addText(text.component(), inset, Math.max(1, width - inset), y, text.quote());
+      } else if (block instanceof MarkdownRenderer.MdBlock.ImageBlock image) {
+        int inset = indent(image.indent());
+        String url = imageUrls.get(image.url());
+        PreviewTexture texture = PreviewLoader.getTexture(url);
+        int sourceWidth = texture == null ? 0 : texture.width();
+        int sourceHeight = texture == null ? 0 : texture.height();
+        ImageLayout.Size size = texture == null ? null
+          : ImageLayout.fit(sourceWidth, sourceHeight, Math.max(1, width - inset), IMAGE_HEIGHT);
+        elements.add(new Picture(url, image.alt(), inset, y, width - inset, IMAGE_HEIGHT,
+          texture, sourceWidth, sourceHeight, size));
+        y += IMAGE_HEIGHT + 8;
+      } else if (block instanceof MarkdownRenderer.MdBlock.CodeBlock code) {
+        y = addCode(code, y);
+      } else if (block instanceof MarkdownRenderer.MdBlock.RuleBlock rule) {
+        int inset = indent(rule.indent());
+        elements.add(new Rule(inset, y + 3, width - inset, 1));
+        y += 8;
+      } else if (block instanceof MarkdownRenderer.MdBlock.TableBlock table) {
+        y = addTable(table, y);
+      } else if (block instanceof MarkdownRenderer.MdBlock.GapBlock gap) {
+        y += gap.height();
+      }
     }
     height = y;
   }
@@ -211,26 +211,27 @@ public final class MarkdownView {
     }
   }
 
-  public void render(GuiGraphics graphics, int x, int originY, int top, int bottom) {
+  public void render(UiCanvas graphics, int x, int originY, int top, int bottom) {
     for (Element element : elements) {
       int y = originY + element.y();
       if (!ImageLayout.intersects(y, element.height(), top, bottom)) continue;
-      switch (element) {
-        case TextLine line -> {
-          if (line.quote()) graphics.fill(x + line.x() - 6, y, x + line.x() - 4,
-            y + LINE_HEIGHT, 0xFF777777);
-          graphics.drawString(font, line.text(), x + line.x(), y, 0xFFCCCCCC);
-        }
-        case Panel panel -> graphics.fill(x + panel.x(), y, x + panel.x() + panel.width(),
+      if (element instanceof TextLine line) {
+        if (line.quote()) graphics.fill(x + line.x() - 6, y, x + line.x() - 4,
+          y + LINE_HEIGHT, 0xFF777777);
+        graphics.drawString(font, line.text(), x + line.x(), y, 0xFFCCCCCC);
+      } else if (element instanceof Panel panel) {
+        graphics.fill(x + panel.x(), y, x + panel.x() + panel.width(),
           y + panel.height(), panel.color());
-        case Rule rule -> graphics.fill(x + rule.x(), y, x + rule.x() + rule.width(),
+      } else if (element instanceof Rule rule) {
+        graphics.fill(x + rule.x(), y, x + rule.x() + rule.width(),
           y + rule.height(), 0x44777777);
-        case Picture picture -> renderPicture(graphics, picture, x, y);
+      } else if (element instanceof Picture picture) {
+        renderPicture(graphics, picture, x, y);
       }
     }
   }
 
-  private void renderPicture(GuiGraphics graphics, Picture image, int x, int y) {
+  private void renderPicture(UiCanvas graphics, Picture image, int x, int y) {
     if (image.texture() != null) {
       int imageX = x + image.x() + (image.width() - image.size().width()) / 2;
       ImageLayout.draw(graphics, image.texture(), imageX, y, image.size(),
@@ -268,7 +269,7 @@ public final class MarkdownView {
     for (Element element : elements) {
       if (element instanceof TextLine line && y >= line.y() && y < line.y() + font.lineHeight
           && x >= line.x() && x < line.x() + line.width()) {
-        return font.getSplitter().componentStyleAtWidth(line.text(), (int) x - line.x());
+        return PlatformText.styleAt(font, line.text(), (int) x - line.x());
       }
     }
     return null;

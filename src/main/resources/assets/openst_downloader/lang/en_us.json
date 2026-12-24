@@ -1,6 +1,7 @@
 {
   "key.openst_downloader.open": "Open Archive",
   "category.openst_downloader": "OpenST Downloader",
+  "key.category.openst_downloader.openst_downloader": "OpenST Downloader",
 
   "text.config.openst-downloader.title": "OpenST Downloader Settings",
   "text.config.openst-downloader.option.requestTimeout": "Request Timeout (s)",

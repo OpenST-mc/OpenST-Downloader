@@ -18,6 +18,7 @@ import javax.imageio.ImageIO;
 import org.openst.downloader.archive.MachineEntry;
 import org.openst.downloader.archive.DataManager;
 import org.openst.downloader.client.network.UrlBuilder;
+import org.openst.downloader.client.platform.PlatformTextures;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 
@@ -109,6 +110,7 @@ public final class PreviewContractTest {
     server.createContext("/large", exchange -> {
       try (exchange) {
         exchange.sendResponseHeaders(200, (long) PreviewDecoder.MAX_BYTES + 1);
+        exchange.getResponseBody().flush();
       }
     });
     server.start();
@@ -164,8 +166,8 @@ public final class PreviewContractTest {
     try (var decoded = PreviewLoader.decodeImage(bytes)) {
       equal(512, decoded.getWidth());
       equal(256, decoded.getHeight());
-      equal(0x7F563412, decoded.getPixelRGBA(0, 0));
-      equal(0xFF4488CC, decoded.getPixelRGBA(511, 255));
+      equal(0x7F563412, PlatformTextures.getAbgr(decoded, 0, 0));
+      equal(0xFF4488CC, PlatformTextures.getAbgr(decoded, 511, 255));
     }
   }
 
@@ -187,7 +189,7 @@ public final class PreviewContractTest {
           int argb = expected.getRGB(x, y);
           equal(argb, image.getRGB(x, y));
           int abgr = (argb & 0xFF00FF00) | ((argb & 255) << 16) | ((argb >>> 16) & 255);
-          equal(abgr, texture.getPixelRGBA(x, y));
+          equal(abgr, PlatformTextures.getAbgr(texture, x, y));
         }
       }
     }

@@ -6,7 +6,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
@@ -41,6 +40,7 @@ import org.commonmark.node.Text;
 import org.commonmark.node.ThematicBreak;
 import org.commonmark.parser.IncludeSourceSpans;
 import org.commonmark.parser.Parser;
+import org.openst.downloader.client.platform.PlatformText;
 
 public final class MarkdownRenderer {
   // 解析器可跨调用复用，源位置用于保留未知语法及不安全地址的原文。
@@ -107,8 +107,8 @@ public final class MarkdownRenderer {
         BlockWork work = pending.pop();
         renderBlock(work);
       }
-      if (!blocks.isEmpty() && blocks.getLast() instanceof MdBlock.GapBlock) {
-        blocks.removeLast();
+      if (!blocks.isEmpty() && blocks.get(blocks.size() - 1) instanceof MdBlock.GapBlock) {
+        blocks.remove(blocks.size() - 1);
       }
       return blocks;
     }
@@ -124,30 +124,34 @@ public final class MarkdownRenderer {
           && !(node instanceof Heading) && !(node instanceof ListItem)) {
         blocks.add(new MdBlock.TextBlock(Component.literal(work.prefix()), indent, quote));
       }
-      switch (node) {
-        case Paragraph paragraph -> paragraph(paragraph, work, Style.EMPTY);
-        case Heading heading -> paragraph(heading, work, headingStyle(heading.getLevel()));
-        case BlockQuote blockQuote -> pushBlocks(blockQuote, indent + 1, true, "", true);
-        case ListBlock list -> pushList(list, indent, quote);
-        case ListItem item -> {
-          boolean tight = ((ListBlock) item.getParent()).isTight();
-          String prefix = listPrefix(item, work.prefix());
-          if (firstContent(item) == null) {
-            blocks.add(new MdBlock.TextBlock(Component.literal(prefix), indent, quote));
-          } else {
-            pushBlocks(item, indent, quote, prefix, !tight);
-          }
+      if (node instanceof Paragraph paragraph) {
+        paragraph(paragraph, work, Style.EMPTY);
+      } else if (node instanceof Heading heading) {
+        paragraph(heading, work, headingStyle(heading.getLevel()));
+      } else if (node instanceof BlockQuote blockQuote) {
+        pushBlocks(blockQuote, indent + 1, true, "", true);
+      } else if (node instanceof ListBlock list) {
+        pushList(list, indent, quote);
+      } else if (node instanceof ListItem item) {
+        boolean tight = ((ListBlock) item.getParent()).isTight();
+        String prefix = listPrefix(item, work.prefix());
+        if (firstContent(item) == null) {
+          blocks.add(new MdBlock.TextBlock(Component.literal(prefix), indent, quote));
+        } else {
+          pushBlocks(item, indent, quote, prefix, !tight);
         }
-        case FencedCodeBlock code -> blocks.add(new MdBlock.CodeBlock(
-          code.getLiteral(), language(code.getInfo()), indent));
-        case IndentedCodeBlock code -> blocks.add(new MdBlock.CodeBlock(
-          code.getLiteral(), "", indent));
-        case ThematicBreak ignored -> blocks.add(new MdBlock.RuleBlock(indent));
-        case org.commonmark.ext.gfm.tables.TableBlock table -> table(table, indent);
-        case HtmlBlock html -> blocks.add(new MdBlock.TextBlock(
-          Component.literal(html.getLiteral()), indent, quote));
-        default -> blocks.add(new MdBlock.TextBlock(Component.literal(original(node)),
-          indent, quote));
+      } else if (node instanceof FencedCodeBlock code) {
+        blocks.add(new MdBlock.CodeBlock(code.getLiteral(), language(code.getInfo()), indent));
+      } else if (node instanceof IndentedCodeBlock code) {
+        blocks.add(new MdBlock.CodeBlock(code.getLiteral(), "", indent));
+      } else if (node instanceof ThematicBreak) {
+        blocks.add(new MdBlock.RuleBlock(indent));
+      } else if (node instanceof org.commonmark.ext.gfm.tables.TableBlock table) {
+        table(table, indent);
+      } else if (node instanceof HtmlBlock html) {
+        blocks.add(new MdBlock.TextBlock(Component.literal(html.getLiteral()), indent, quote));
+      } else {
+        blocks.add(new MdBlock.TextBlock(Component.literal(original(node)), indent, quote));
       }
     }
 
@@ -207,7 +211,7 @@ public final class MarkdownRenderer {
     }
 
     private void gap() {
-      if (!blocks.isEmpty() && !(blocks.getLast() instanceof MdBlock.GapBlock)) {
+      if (!blocks.isEmpty() && !(blocks.get(blocks.size() - 1) instanceof MdBlock.GapBlock)) {
         blocks.add(new MdBlock.GapBlock(4));
       }
     }
@@ -248,37 +252,41 @@ public final class MarkdownRenderer {
         InlineWork work = inlines.pop();
         Node node = work.node();
         Style style = work.style();
-        switch (node) {
-          case Text text -> output.append(text.getLiteral(), style);
-          case Code code -> output.append(code.getLiteral(), style.withColor(0xFFAA00));
-          case SoftLineBreak ignored -> output.append(" ", style);
-          case HardLineBreak ignored -> output.append("\n", style);
-          case StrongEmphasis strong -> pushInlines(inlines, strong, style.withBold(true));
-          case Emphasis emphasis -> pushInlines(inlines, emphasis, style.withItalic(true));
-          case Strikethrough strike -> pushInlines(inlines, strike,
-            style.withStrikethrough(true));
-          case Link link -> {
-            if (safeUrl(link.getDestination(), false)) {
-              Style linked = style.withColor(0x5555FF).withUnderlined(true)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL,
-                  link.getDestination()));
-              pushInlines(inlines, link, linked);
-            } else {
-              output.append(original(link), style.withClickEvent(null));
-            }
+        if (node instanceof Text text) {
+          output.append(text.getLiteral(), style);
+        } else if (node instanceof Code code) {
+          output.append(code.getLiteral(), style.withColor(0xFFAA00));
+        } else if (node instanceof SoftLineBreak) {
+          output.append(" ", style);
+        } else if (node instanceof HardLineBreak) {
+          output.append("\n", style);
+        } else if (node instanceof StrongEmphasis strong) {
+          pushInlines(inlines, strong, style.withBold(true));
+        } else if (node instanceof Emphasis emphasis) {
+          pushInlines(inlines, emphasis, style.withItalic(true));
+        } else if (node instanceof Strikethrough strike) {
+          pushInlines(inlines, strike, style.withStrikethrough(true));
+        } else if (node instanceof Link link) {
+          if (safeUrl(link.getDestination(), false)) {
+            Style linked = style.withColor(0x5555FF).withUnderlined(true)
+              .withClickEvent(PlatformText.openUrl(link.getDestination()));
+            pushInlines(inlines, link, linked);
+          } else {
+            output.append(original(link), style.withClickEvent(null));
           }
-          case Image image -> {
-            if (output.images && safeUrl(image.getDestination(), true)) {
-              output.flush();
-              blocks.add(new MdBlock.ImageBlock(image.getDestination(), plainText(image),
-                output.indent));
-            } else {
-              // 表格单元格无法承载独立图片块，因此保留原始图片语法。
-              output.append(original(image), style.withClickEvent(null));
-            }
+        } else if (node instanceof Image image) {
+          if (output.images && safeUrl(image.getDestination(), true)) {
+            output.flush();
+            blocks.add(new MdBlock.ImageBlock(image.getDestination(), plainText(image),
+              output.indent));
+          } else {
+            // 表格单元格无法承载独立图片块，因此保留原始图片语法。
+            output.append(original(image), style.withClickEvent(null));
           }
-          case HtmlInline html -> output.append(html.getLiteral(), style);
-          default -> output.append(original(node), style);
+        } else if (node instanceof HtmlInline html) {
+          output.append(html.getLiteral(), style);
+        } else {
+          output.append(original(node), style);
         }
       }
     }
@@ -295,19 +303,20 @@ public final class MarkdownRenderer {
       pending.push(parent);
       while (!pending.isEmpty()) {
         Node node = pending.pop();
-        switch (node) {
-          case Text literal -> text.append(literal.getLiteral());
-          case Code code -> text.append(code.getLiteral());
-          case SoftLineBreak ignored -> text.append(' ');
-          case HardLineBreak ignored -> text.append(' ');
-          case HtmlInline html -> text.append(html.getLiteral());
-          default -> {
-            if (node.getFirstChild() == null && node != parent) {
-              text.append(original(node));
-            }
-            for (Node child = node.getLastChild(); child != null; child = child.getPrevious()) {
-              pending.push(child);
-            }
+        if (node instanceof Text literal) {
+          text.append(literal.getLiteral());
+        } else if (node instanceof Code code) {
+          text.append(code.getLiteral());
+        } else if (node instanceof SoftLineBreak || node instanceof HardLineBreak) {
+          text.append(' ');
+        } else if (node instanceof HtmlInline html) {
+          text.append(html.getLiteral());
+        } else {
+          if (node.getFirstChild() == null && node != parent) {
+            text.append(original(node));
+          }
+          for (Node child = node.getLastChild(); child != null; child = child.getPrevious()) {
+            pending.push(child);
           }
         }
       }

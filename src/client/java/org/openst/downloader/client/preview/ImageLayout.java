@@ -1,8 +1,7 @@
 package org.openst.downloader.client.preview;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.resources.ResourceLocation;
+import org.openst.downloader.client.platform.PreviewTexture;
+import org.openst.downloader.client.platform.UiCanvas;
 
 public final class ImageLayout {
   public record Size(int width, int height) {
@@ -22,15 +21,9 @@ public final class ImageLayout {
     return y < bottom && y + height > top;
   }
 
-  public static void draw(GuiGraphics graphics, ResourceLocation texture, int x, int y,
+  public static void draw(UiCanvas graphics, PreviewTexture texture, int x, int y,
       Size size, int sourceWidth, int sourceHeight) {
     graphics.fill(x - 1, y - 1, x + size.width() + 1, y + size.height() + 1, 0xFF444444);
-    // 图片使用即时绘制，先提交背景和文字，避免缓冲批次盖住图片。
-    graphics.flush();
-    RenderSystem.enableBlend();
-    RenderSystem.defaultBlendFunc();
-    graphics.blit(texture, x, y, size.width(), size.height(), 0.0F, 0.0F,
-      sourceWidth, sourceHeight, sourceWidth, sourceHeight);
-    RenderSystem.disableBlend();
+    graphics.image(texture, x, y, size.width(), size.height(), sourceWidth, sourceHeight);
   }
 }

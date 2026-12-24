@@ -7,17 +7,17 @@ import java.util.concurrent.CompletableFuture;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.Component;
 
-import org.lwjgl.glfw.GLFW;
+import org.openst.downloader.client.platform.PlatformInput;
 
 import okhttp3.Request;
 import org.openst.downloader.network.HttpRequests;
+import org.openst.downloader.client.platform.PlatformClient;
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.archive.DataManager;
 import org.openst.downloader.util.Sha256Util;
@@ -46,9 +46,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
   @Override
   public void onInitializeClient() {
-    directOpenKey = KeyBindingHelper.registerKeyBinding(
-      new KeyMapping("key.openst_downloader.open",
-        GLFW.GLFW_KEY_H, "category.openst_downloader"));
+    directOpenKey = PlatformInput.registerOpenKey();
 
     dataManager = new DataManager();
     cacheManager = new CacheManager();
@@ -108,7 +106,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
     if (!writable) {
       LOGGER.warn("Schematics dir is not writable: {}", cacheManager.getSchematicsDir());
       Minecraft.getInstance().execute(() ->
-        Minecraft.getInstance().gui.setOverlayMessage(
+        PlatformClient.overlay(Minecraft.getInstance(),
           Component.translatable("toast.schematics_not_writable")
             .withStyle(ChatFormatting.RED), false));
     }
@@ -122,11 +120,8 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
       return;
     }
 
-    long window = client.getWindow().getWindow();
-    if (window == 0L) return;
-
-    boolean mDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_M) == GLFW.GLFW_PRESS;
-    boolean aDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_A) == GLFW.GLFW_PRESS;
+    boolean mDown = PlatformInput.mDown(client);
+    boolean aDown = PlatformInput.aDown(client);
 
     if (!mMwasDown && mDown) {
       mMjustPressed = true;
@@ -149,13 +144,13 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
   private void openScreen() {
     Minecraft client = Minecraft.getInstance();
-    if (client.screen != null || screenState == null) {
+    if (PlatformClient.currentScreen(client) != null || screenState == null) {
       return;
     }
     client.execute(() -> {
       if (screenState != null) {
         screenState.setUiUpdateCallback(action -> client.execute(action));
-        client.setScreen(new OpenSTScreen(screenState, downloadManager));
+        PlatformClient.setScreen(client, new OpenSTScreen(screenState, downloadManager));
       }
     });
   }
@@ -170,12 +165,12 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
         if (remoteSha == null || remoteSha.equals(localSha)) return;
 
         Minecraft.getInstance().execute(() -> {
-          if (Minecraft.getInstance().screen != null) return;
-          Minecraft.getInstance().setScreen(new ConfirmScreen(confirmed -> {
+          if (PlatformClient.currentScreen(Minecraft.getInstance()) != null) return;
+          PlatformClient.setScreen(Minecraft.getInstance(), new ConfirmScreen(confirmed -> {
             if (confirmed) {
               applyOnlineUpdate(remoteDb);
             }
-            Minecraft.getInstance().setScreen(null);
+            PlatformClient.setScreen(Minecraft.getInstance(), null);
           }, Component.translatable("dialog.update.title"),
             Component.translatable("dialog.update.text"),
             Component.translatable("dialog.update.yes"),
@@ -184,7 +179,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
       } catch (Exception e) {
         LOGGER.warn("Online update check failed", e);
         Minecraft.getInstance().execute(() ->
-          Minecraft.getInstance().gui.setOverlayMessage(
+          PlatformClient.overlay(Minecraft.getInstance(),
             Component.translatable("toast.update_failed")
               .withStyle(ChatFormatting.YELLOW), false));
       }
@@ -200,7 +195,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
       } catch (Exception e) {
         LOGGER.warn("Failed to apply online update", e);
         Minecraft.getInstance().execute(() ->
-          Minecraft.getInstance().gui.setOverlayMessage(
+          PlatformClient.overlay(Minecraft.getInstance(),
             Component.literal("OpenST: Failed to update archives")
               .withStyle(ChatFormatting.RED), false));
       }
