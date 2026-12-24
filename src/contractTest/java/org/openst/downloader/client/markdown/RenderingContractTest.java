@@ -1,5 +1,8 @@
 package org.openst.downloader.client.markdown;
 
+import com.google.gson.Gson;
+import org.openst.downloader.archive.MachineEntry;
+import org.openst.downloader.client.network.UrlBuilder;
 import org.openst.downloader.client.preview.ImageLayout;
 import java.util.HashSet;
 import java.util.List;
@@ -24,20 +27,30 @@ public final class RenderingContractTest {
     equal(170, java.util.Arrays.stream(columns).sum(), "table fits content width");
     equal(true, columns[1] > columns[0] && columns[0] > 8 && columns[2] > 8,
       "table retains room to wrap every cell");
-    MarkdownView images = new MarkdownView(null, List.of(
-      new MarkdownRenderer.MdBlock.ImageBlock("first", "", 0),
-      new MarkdownRenderer.MdBlock.ImageBlock("second", "", 0),
-      new MarkdownRenderer.MdBlock.ImageBlock("third", "", 0)), path -> path);
+    MachineEntry entry = new Gson().fromJson("""
+      {"folderPath":"装置/a b"}
+      """, MachineEntry.class);
+    String base = "https://media.invalid/archive/main/";
+    String first = base + "content/%E8%A3%85%E7%BD%AE/a%20b/raw%20space.png";
+    String second = base + "content/%E8%A3%85%E7%BD%AE/shared/escaped%20space.png?raw=1&size=full";
+    String third = base + "content/shared/diagram.png";
+    MarkdownView images = new MarkdownView(null, MarkdownRenderer.render("""
+      ![first](<raw space.png>)
+
+      <img src="../shared/escaped%20space.png?raw=1&amp;size=full" alt="second">
+
+      ![third](/content/shared/diagram.png)
+      """), path -> UrlBuilder.resolveImageUrl(entry, path, base));
     images.height(300);
     Set<String> visible = new HashSet<>();
     images.collectVisibleImages(visible, 0, 50, 250);
-    equal(Set.of("first", "second"), visible, "collects only clipped visible pictures");
-    for (String url : List.of("first", "second", "third")) {
+    equal(Set.of(first, second), visible, "collects resolved Markdown and HTML image targets");
+    for (String url : List.of(first, second, third)) {
       equal(false, PreviewLoader.isLoading(url), "layout never starts image requests");
     }
     visible.clear();
-    images.collectVisibleImages(visible, -208, 0, 200);
-    equal(Set.of("second"), visible, "scrolling changes the protected working set");
+    images.collectVisibleImages(visible, -212, 0, 200);
+    equal(Set.of(second), visible, "scrolling changes the protected working set");
     System.out.println("Rendering geometry contracts verified");
   }
 

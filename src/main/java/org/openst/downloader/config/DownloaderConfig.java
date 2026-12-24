@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -60,7 +61,7 @@ public final class DownloaderConfig {
       integer(object, "requestTimeout", DEFAULTS.requestTimeout(), 1, 600),
       bool(object, "useCdn", DEFAULTS.useCdn()),
       string(object, "customDownloadBase", DEFAULTS.customDownloadBase()),
-      string(object, "downloadPath", DEFAULTS.downloadPath()),
+      downloadPath(object),
       bool(object, "proxyEnabled", DEFAULTS.proxyEnabled()),
       string(object, "proxyType", DEFAULTS.proxyType()),
       string(object, "proxyHost", DEFAULTS.proxyHost()),
@@ -244,6 +245,17 @@ public final class DownloaderConfig {
     return fallback;
   }
 
+  private static String downloadPath(JsonObject object) {
+    String value = string(object, "downloadPath", DEFAULTS.downloadPath());
+    try {
+      Path.of(value);
+      return value;
+    } catch (InvalidPathException invalid) {
+      invalidField("downloadPath");
+      return DEFAULTS.downloadPath();
+    }
+  }
+
   private static void invalidField(String field) {
     LOGGER.warn("Invalid downloader configuration field {}; using its default", field);
   }
@@ -266,6 +278,7 @@ public final class DownloaderConfig {
       }
       Objects.requireNonNull(customDownloadBase, "customDownloadBase");
       Objects.requireNonNull(downloadPath, "downloadPath");
+      Path.of(downloadPath);
       Objects.requireNonNull(proxyType, "proxyType");
       Objects.requireNonNull(proxyHost, "proxyHost");
     }

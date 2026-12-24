@@ -26,9 +26,10 @@
 
   "screen.openst_downloader.settings.save": "Save",
   "screen.openst_downloader.settings.defaults": "Defaults",
-  "screen.openst_downloader.settings.restart": "Network/download-directory changes\nmay require a restart.",
+  "screen.openst_downloader.settings.restart": "Network changes may require a restart.\nNew downloads use the saved path immediately.",
   "screen.openst_downloader.settings.error.requestTimeout": "Request timeout: enter 1–600 seconds.",
   "screen.openst_downloader.settings.error.proxyPort": "Proxy port: enter an integer from 1 to 65535.",
+  "screen.openst_downloader.settings.error.downloadPath": "Download path: enter a valid path for this system.",
   "screen.openst_downloader.settings.error.save": "Save failed. Check config folder permissions.",
 
   "screen.openst_downloader.search": "Search...",
@@ -65,7 +66,7 @@
   "dialog.update.yes": "Yes",
   "dialog.update.no": "No",
 
-  "toast.downloaded": "Saved to schematics/OpenST/%s",
+  "toast.downloaded": "Saved to %s",
   "toast.failed": "Download failed: %s",
   "toast.schematics_not_writable": "OpenST: Schematic dir not writable, downloads disabled",
   "toast.update_failed": "OpenST: Failed to check for updates"

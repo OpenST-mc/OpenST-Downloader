@@ -19,7 +19,7 @@ public final class PreviewLoader {
   private static final Logger LOGGER = LoggerFactory.getLogger(PreviewLoader.class);
   private static final AtomicLong NEXT_ID = new AtomicLong();
   private static final PreviewCache<PreviewTexture> CACHE =
-    new PreviewCache<>(16, 16L * 1024 * 1024, PreviewTexture::close);
+    new PreviewCache<>(16, PreviewDecoder.MAX_PIXELS, PreviewTexture::close);
   private static final PreviewWork<NativeImage> WORK = new PreviewWork<>(CACHE, NativeImage::close,
     task -> Minecraft.getInstance().execute(task), PreviewDownload::cancelAll);
 

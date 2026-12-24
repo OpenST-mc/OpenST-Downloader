@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.function.Supplier;
 
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -14,17 +15,17 @@ import org.openst.downloader.util.Sha256Util;
 
 public class CacheManager {
   private final Path cacheDir;
-  private final Path schematicsDir;
+  private final Supplier<Path> schematicsDirectory;
 
   public CacheManager() {
     Path gameDir = FabricLoader.getInstance().getGameDir();
     cacheDir = gameDir.resolve("config").resolve("openst_downloader").resolve("archive-v2");
-    schematicsDir = gameDir.resolve(DefaultConfig.downloadPath());
+    schematicsDirectory = () -> gameDir.resolve(DefaultConfig.downloadPath());
   }
 
   CacheManager(Path cacheDir, Path schematicsDir) {
     this.cacheDir = cacheDir;
-    this.schematicsDir = schematicsDir;
+    this.schematicsDirectory = () -> schematicsDir;
   }
 
   public Path getDatabasePath() {
@@ -40,27 +41,11 @@ public class CacheManager {
   }
 
   public Path getSchematicsDir() {
-    return schematicsDir;
+    return schematicsDirectory.get();
   }
 
   public void ensureCacheDir() throws IOException {
     Files.createDirectories(cacheDir);
-  }
-
-  public void ensureSchematicsDir() throws IOException {
-    Files.createDirectories(schematicsDir);
-  }
-
-  public boolean schematicsDirIsWritable() {
-    try {
-      ensureSchematicsDir();
-      Path testFile = schematicsDir.resolve(".write-test");
-      Files.writeString(testFile, "test");
-      Files.deleteIfExists(testFile);
-      return true;
-    } catch (IOException e) {
-      return false;
-    }
   }
 
   public boolean hasLocalCache() {

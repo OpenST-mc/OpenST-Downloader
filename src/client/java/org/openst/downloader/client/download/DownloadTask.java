@@ -1,5 +1,6 @@
 package org.openst.downloader.client.download;
 
+import java.nio.file.Path;
 import java.util.function.Consumer;
 
 import org.openst.downloader.archive.MachineEntry;
@@ -19,6 +20,7 @@ public class DownloadTask {
   private volatile Consumer<DownloadTask> onProgress;
   private volatile boolean cancelled;
   private volatile String errorMessage;
+  private volatile Path savedPath;
   private Thread downloadThread;
   private Runnable cancelQueued;
 
@@ -56,6 +58,15 @@ public class DownloadTask {
 
   void setState(State state) {
     this.state = state;
+  }
+
+  public Path getSavedPath() {
+    return savedPath;
+  }
+
+  void complete(Path savedPath) {
+    this.savedPath = savedPath;
+    state = State.DONE;
   }
 
   public long getTotalBytes() {

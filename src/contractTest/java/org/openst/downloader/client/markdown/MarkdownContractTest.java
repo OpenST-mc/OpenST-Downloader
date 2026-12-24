@@ -34,6 +34,7 @@ public final class MarkdownContractTest {
         keepsListAndNestedInlineStyles();
         stylesEveryHeadingLevelAndSetext();
         keepsCaptionsAndImagesInSourceOrder();
+        keepsHtmlImagesInSourceOrderWithoutActivatingOtherHtml();
         onlyMakesHttpLinksInteractive();
         preservesLiteralCodeAndHtml();
         separatesParagraphsAndQuotes();
@@ -120,6 +121,48 @@ public final class MarkdownContractTest {
     check(literal.contains("javascript:alert(1)"), "Unsafe image source disappeared");
     equal("/content/图/a b.png", ((ImageBlock) withoutGaps(
       MarkdownRenderer.render("![relative](</content/图/a b.png>)")).get(0)).url());
+  }
+
+  private static void keepsHtmlImagesInSourceOrderWithoutActivatingOtherHtml() {
+    List<MdBlock> inline = withoutGaps(MarkdownRenderer.render("""
+      **流程图：**<IMG alt='a &amp; b > c' src="images/a%20b.png?raw=1&amp;size=full"> tail
+      """));
+    equal(3, inline.size());
+    equal("流程图：", ((TextBlock) inline.get(0)).component().getString());
+    styled(((TextBlock) inline.get(0)).component(), "流程图：", Style::isBold);
+    equal(new ImageBlock("images/a%20b.png?raw=1&size=full", "a & b > c", 0), inline.get(1));
+    equal(" tail", ((TextBlock) inline.get(2)).component().getString());
+
+    List<MdBlock> block = withoutGaps(MarkdownRenderer.render("""
+      <div align="center">
+      <img src='/content/装置/shared/a%20b.png' alt="原图 &#35;1" width="640">
+      <img src=../shared/diagram.png alt=diagram />
+      </div>
+      """));
+    List<ImageBlock> images = block.stream().filter(ImageBlock.class::isInstance)
+      .map(ImageBlock.class::cast).toList();
+    equal(List.of(new ImageBlock("/content/装置/shared/a%20b.png", "原图 #1", 0),
+      new ImageBlock("../shared/diagram.png", "diagram", 0)), images);
+    String literal = joinedText(block);
+    check(literal.contains("<div align=\"center\">") && literal.contains("</div>"),
+      "Unsupported HTML around images must remain literal");
+
+    String inert = """
+      <script>const text = '<img src="https://images.invalid/script.png">';</script>
+
+      <!-- <img src="https://images.invalid/comment.png"> -->
+
+      `<img src="https://images.invalid/code.png">`
+
+      before <script>'<img src="https://images.invalid/inline-script.png">'</script> after
+
+      <img src="jav&#97;script:alert(1)" onerror="alert(1)">
+      <img src="file:///secret">
+      <img data-src="https://images.invalid/lazy.png">
+      """;
+    List<MdBlock> rejected = MarkdownRenderer.render(inert);
+    equal(0L, rejected.stream().filter(ImageBlock.class::isInstance).count());
+    check(joinedText(rejected).contains("onerror=\"alert(1)\""), "Unsafe image markup lost");
   }
 
   private static void onlyMakesHttpLinksInteractive() {

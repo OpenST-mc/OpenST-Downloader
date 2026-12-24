@@ -1,6 +1,7 @@
 package org.openst.downloader.client.config;
 
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
 import java.util.function.Consumer;
 
 import net.minecraft.client.gui.components.CycleButton;
@@ -31,7 +32,7 @@ public final class DownloaderSettingsScreen extends PlatformScreen {
   private String proxyType, proxyHost, proxyPort;
   private boolean useCdn, proxyEnabled;
   private Component error;
-  private EditBox timeoutBox, portBox;
+  private EditBox timeoutBox, pathBox, portBox;
   private int left, formWidth, labelWidth, top;
 
   public DownloaderSettingsScreen(Screen parent, DownloaderConfig config) {
@@ -68,7 +69,7 @@ public final class DownloaderSettingsScreen extends PlatformScreen {
     timeoutBox = text(0, requestTimeout, value -> requestTimeout = value);
     toggle(1, useCdn, value -> useCdn = value);
     text(2, customDownloadBase, value -> customDownloadBase = value);
-    text(3, downloadPath, value -> downloadPath = value);
+    pathBox = text(3, downloadPath, value -> downloadPath = value);
     toggle(4, proxyEnabled, value -> proxyEnabled = value);
     // 旧配置的未知代理类型仍按 HTTP 使用；未操作此控件时保留原始值。
     addRenderableWidget(PlatformWidgets.<String>cycleBuilder(Component::literal,
@@ -138,11 +139,15 @@ public final class DownloaderSettingsScreen extends PlatformScreen {
     } catch (NumberFormatException ignored) {
       // 保留输入并指向具体字段，让用户直接修正而不是丢弃整个草稿。
     }
+    fieldError(box, field);
+    return null;
+  }
+
+  private void fieldError(EditBox box, String field) {
     error = Component.translatable(SETTINGS + "error." + field);
     focusWidget(box);
     PlatformWidgets.selectAll(box);
     triggerImmediateNarration(false);
-    return null;
   }
 
   private void save() {
@@ -154,6 +159,8 @@ public final class DownloaderSettingsScreen extends PlatformScreen {
       config.save(new Values(timeout, useCdn, customDownloadBase, downloadPath,
         proxyEnabled, proxyType, proxyHost, port));
       onClose();
+    } catch (InvalidPathException exception) {
+      fieldError(pathBox, "downloadPath");
     } catch (IOException exception) {
       error = Component.translatable(SETTINGS + "error.save");
       triggerImmediateNarration(false);

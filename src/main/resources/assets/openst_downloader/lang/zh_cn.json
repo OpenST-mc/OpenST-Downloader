@@ -26,9 +26,10 @@
 
   "screen.openst_downloader.settings.save": "保存",
   "screen.openst_downloader.settings.defaults": "恢复默认",
-  "screen.openst_downloader.settings.restart": "网络及下载目录设置的更改\n可能需要重启游戏后生效。",
+  "screen.openst_downloader.settings.restart": "网络设置更改可能需要重启游戏。\n新下载会立即使用保存后的路径。",
   "screen.openst_downloader.settings.error.requestTimeout": "请求超时：请输入 1–600 之间的整数秒。",
   "screen.openst_downloader.settings.error.proxyPort": "代理端口：请输入 1–65535 之间的整数。",
+  "screen.openst_downloader.settings.error.downloadPath": "下载保存路径：请输入当前系统支持的有效路径。",
   "screen.openst_downloader.settings.error.save": "保存失败，请检查配置目录的写入权限。",
 
   "screen.openst_downloader.search": "搜索...",
@@ -65,7 +66,7 @@
   "dialog.update.yes": "是",
   "dialog.update.no": "否",
 
-  "toast.downloaded": "已保存至 schematics/OpenST/%s",
+  "toast.downloaded": "已保存至 %s",
   "toast.failed": "下载失败: %s",
   "toast.schematics_not_writable": "OpenST: 存档目录不可写，下载已禁用",
   "toast.update_failed": "OpenST: 无法检查更新"

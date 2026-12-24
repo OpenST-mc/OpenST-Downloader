@@ -72,6 +72,8 @@ public class OpenSTScreen extends PlatformScreen {
 
   @Override
   protected void init() {
+    // why: 从设置返回时按新目录恢复下载权限，不能沿用启动时的可写性快照。
+    state.setDownloadsAllowed(downloadManager.isDirectoryWritable());
     if (debouncer != null) debouncer.shutdownNow();
     markdownView = null;
     detailWidth = -1;
@@ -544,7 +546,7 @@ public class OpenSTScreen extends PlatformScreen {
       state.requestUiUpdate(() -> {
         if (t.getState() == DownloadTask.State.DONE) {
           PlatformClient.overlay(minecraft,
-            Component.translatable("toast.downloaded", e.getFilename())
+            Component.translatable("toast.downloaded", t.getSavedPath().toString())
               .withStyle(ChatFormatting.GREEN), false);
         } else if (t.getState() != DownloadTask.State.CANCELLED) {
           String err = t.getErrorMessage();

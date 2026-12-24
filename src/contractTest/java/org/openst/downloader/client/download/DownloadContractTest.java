@@ -39,11 +39,16 @@ public final class DownloadContractTest {
     .parseHex("504b0506000000000000000000000000000000000000");
 
   public static void main(String[] args) throws Exception {
+    if (args.length == 1 && "directory".equals(args[0])) {
+      DownloadDirectoryContractTest.verify();
+      return;
+    }
     encodesRepositorySegments();
     projectionUsesDirectArchive();
     taskIdentityDoesNotDependOnPreview();
     validatesOriginalBytes();
     downloadsOriginalBytesThroughRedirect();
+    DownloadDirectoryContractTest.verify();
     restoresStoredOriginal();
     rejectsPermanentResponsesWithoutRetry();
     rejectsHttpsDowngradeWithoutRetry();
@@ -68,18 +73,19 @@ public final class DownloadContractTest {
 
   private static void encodesRepositorySegments() {
     MachineEntry zip = entry("sub-zip", "原图 +#%.zip", "/content/装置/a b+c#%/preview +#%.webp");
-    equal(MIRROR + "%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/%E5%8E%9F%E5%9B%BE%20%2B%23%25.zip",
+    equal(MIRROR + "content/%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/"
+        + "%E5%8E%9F%E5%9B%BE%20%2B%23%25.zip",
       UrlBuilder.buildDownloadUrl(zip, MIRROR));
-    equal(MIRROR + "%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/preview%20%2B%23%25.webp",
+    equal(MIRROR + "content/%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/preview%20%2B%23%25.webp",
       UrlBuilder.buildPreviewUrl(zip, MIRROR));
     equal("", UrlBuilder.buildPreviewUrl(entry("sub-empty", "x.rar", ""), MIRROR));
-    equal(MIRROR + "%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/x.rar",
+    equal(MIRROR + "content/%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/x.rar",
       UrlBuilder.buildDownloadUrl(entry("sub-empty", "x.rar", ""), MIRROR));
   }
 
   private static void projectionUsesDirectArchive() {
     MachineEntry projection = entry("sub-a +#%", "原图.LITEMATIC", "/content/unrelated/preview.webp");
-    equal(MIRROR + "%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/"
+    equal(MIRROR + "content/%E8%A3%85%E7%BD%AE/a%20b%2Bc%23%25/"
         + "%E5%8E%9F%E5%9B%BE.LITEMATIC",
       UrlBuilder.buildDownloadUrl(projection, MIRROR));
   }
@@ -121,8 +127,8 @@ public final class DownloadContractTest {
 
   private static void downloadsOriginalBytesThroughRedirect() throws Exception {
     try (Fixture fixture = new Fixture(2)) {
-      fixture.server.createContext("/category/original.litematic", exchange -> {
-        exchange.getResponseHeaders().set("Location", "/original");
+      fixture.server.createContext("/content/category/original.litematic", exchange -> {
+        exchange.getResponseHeaders().set("Location", "/content/original");
         exchange.sendResponseHeaders(302, -1);
         exchange.close();
       });
@@ -178,7 +184,7 @@ public final class DownloadContractTest {
     for (int status : new int[] {429, 404}) {
       try (Fixture fixture = new Fixture(1)) {
         AtomicInteger requests = new AtomicInteger();
-        fixture.server.createContext("/file.zip", exchange -> {
+        fixture.server.createContext("/content/file.zip", exchange -> {
           requests.incrementAndGet();
           exchange.getResponseHeaders().set("Retry-After", "3600");
           exchange.sendResponseHeaders(status, -1);
@@ -217,18 +223,18 @@ public final class DownloadContractTest {
     source.setHttpsConfigurator(new HttpsConfigurator(serverTls.sslContext()));
     source.setExecutor(handlers);
     target.setExecutor(handlers);
-    target.createContext("/file.zip", exchange -> {
+    target.createContext("/content/file.zip", exchange -> {
       try (exchange) {
         targetRequests.incrementAndGet();
         exchange.sendResponseHeaders(200, ZIP.length);
         exchange.getResponseBody().write(ZIP);
       }
     });
-    source.createContext("/file.zip", exchange -> {
+    source.createContext("/content/file.zip", exchange -> {
       try (exchange) {
         sourceRequests.incrementAndGet();
         exchange.getResponseHeaders().set("Location",
-          "http://127.0.0.1:" + target.getAddress().getPort() + "/file.zip");
+          "http://127.0.0.1:" + target.getAddress().getPort() + "/content/file.zip");
         exchange.sendResponseHeaders(302, -1);
       }
     });
@@ -276,7 +282,7 @@ public final class DownloadContractTest {
   private static void retriesTransientServerFailure() throws Exception {
     try (Fixture fixture = new Fixture(1)) {
       AtomicInteger requests = new AtomicInteger();
-      fixture.server.createContext("/file.zip", exchange -> {
+      fixture.server.createContext("/content/file.zip", exchange -> {
         if (requests.incrementAndGet() == 1) {
           exchange.sendResponseHeaders(503, -1);
           exchange.close();
@@ -303,7 +309,7 @@ public final class DownloadContractTest {
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger requests = new AtomicInteger();
         var fragments = Executors.newSingleThreadScheduledExecutor();
-        fixture.server.createContext("/stalled.zip", exchange -> {
+        fixture.server.createContext("/content/stalled.zip", exchange -> {
           requests.incrementAndGet();
           exchange.sendResponseHeaders(200, 0);
           var body = exchange.getResponseBody();
@@ -396,7 +402,7 @@ public final class DownloadContractTest {
     }
     try (Fixture fixture = new Fixture(1)) {
       AtomicInteger requests = new AtomicInteger();
-      fixture.server.createContext("/oversized.litematic", exchange -> {
+      fixture.server.createContext("/content/oversized.litematic", exchange -> {
         requests.incrementAndGet();
         exchange.sendResponseHeaders(200, LitematicStorage.MAX_FILE_BYTES + 1);
         // JDK 25 会缓冲响应头，必须实际发送后才能验证客户端的长度预检。
@@ -433,7 +439,7 @@ public final class DownloadContractTest {
         equal(DownloadTask.State.CANCELLED, task.getState());
         equalBytes(ZIP, Files.readAllBytes(fixture.directory.resolve("file.litematic")));
         fixture.onlyFiles("file.litematic");
-        fixture.server.removeContext("/file.litematic");
+        fixture.server.removeContext("/content/file.litematic");
         fixture.serve("/file.litematic", GZIP);
         DownloadTask replacement = fixture.task("retry-cancel", "file.litematic", "", digest(GZIP));
         fixture.download(replacement);
@@ -596,13 +602,14 @@ public final class DownloadContractTest {
     fixture.onlyFiles("shared.zip");
   }
 
-  private static final class Fixture implements AutoCloseable {
+  static final class Fixture implements AutoCloseable {
     final Path directory = Files.createTempDirectory("openst-download-contract-");
     final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     final java.util.concurrent.ExecutorService handlers = Executors.newFixedThreadPool(8,
       Threads.daemonFactory("openst-test-http-"));
     final OkHttpClient client = new OkHttpClient();
     final DownloadManager manager;
+    final DownloaderConfig configuration;
     final AtomicInteger callbacks = new AtomicInteger();
     int submitted;
 
@@ -615,10 +622,24 @@ public final class DownloadContractTest {
     }
 
     Fixture(int concurrent, Path cache, int timeoutSeconds) throws IOException {
+      this(concurrent, cache, timeoutSeconds, null);
+    }
+
+    Fixture(int concurrent, Path cache, int timeoutSeconds, String initialDirectory)
+        throws IOException {
       server.setExecutor(handlers);
       server.start();
-      manager = new DownloadManager(directory, client, timeoutSeconds,
-        cache == null ? directory.resolve(".tools") : cache, concurrent);
+      Path tools = cache == null ? directory.resolve(".tools") : cache;
+      if (initialDirectory == null) {
+        configuration = null;
+        manager = new DownloadManager(directory, client, timeoutSeconds, tools, concurrent);
+      } else {
+        configuration = DownloaderConfig.load(directory.resolve("settings.json5"));
+        DownloadDirectoryContractTest.saveDirectory(configuration, initialDirectory);
+        manager = new DownloadManager(
+          () -> directory.resolve(configuration.values().downloadPath()), client,
+          timeoutSeconds, tools, concurrent);
+      }
     }
 
     DownloadTask task(String id, String filename, String folder, String hash) {
@@ -630,7 +651,7 @@ public final class DownloadContractTest {
 
     AtomicInteger serve(String path, byte[] bytes) {
       AtomicInteger requests = new AtomicInteger();
-      server.createContext(path, exchange -> {
+      server.createContext("/content" + path, exchange -> {
         requests.incrementAndGet();
         exchange.sendResponseHeaders(200, bytes.length);
         try (var body = exchange.getResponseBody()) {
@@ -641,7 +662,7 @@ public final class DownloadContractTest {
     }
 
     void blockResponse(String path, CountDownLatch started, CountDownLatch release) {
-      server.createContext(path, exchange -> {
+      server.createContext("/content" + path, exchange -> {
         exchange.sendResponseHeaders(200, ZIP.length);
         started.countDown();
         try {

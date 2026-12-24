@@ -18,7 +18,8 @@ public final class UrlBuilder {
   }
 
   public static String buildDownloadUrl(MachineEntry entry, String base) {
-    return join(base, encodePath(entry.getFolderPath()) + "/" + encode(entry.getFilename()));
+    String folder = join(base, "content/" + encodePath(entry.getFolderPath()));
+    return join(folder, encode(entry.getFilename()));
   }
 
   public static String buildPreviewUrl(MachineEntry entry) {
@@ -28,7 +29,8 @@ public final class UrlBuilder {
   public static String buildPreviewUrl(MachineEntry entry, String base) {
     String path = entry.getMainImage();
     if (path == null || path.isBlank()) return "";
-    if (path.startsWith("/content/")) path = path.substring("/content/".length());
+    if (path.startsWith("/")) path = path.substring(1);
+    if (!path.startsWith("content/")) path = "content/" + path;
     return join(base, encodePath(path));
   }
 
@@ -70,7 +72,8 @@ public final class UrlBuilder {
         }
       }
       if (segments.isEmpty()) return "";
-      String result = join(base, String.join("/", segments));
+      // why: 配置基址指向仓库根目录，folderPath 相对于 content，不能丢失这一层。
+      String result = join(base, "content/" + String.join("/", segments));
       if (reference.getRawQuery() != null) result += "?" + reference.getRawQuery();
       if (reference.getRawFragment() != null) result += "#" + reference.getRawFragment();
       return URI.create(result).toASCIIString();

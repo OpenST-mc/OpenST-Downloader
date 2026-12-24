@@ -26,8 +26,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.entrypoint.PreLaunchEntrypoint;
 
 public final class SmokeFixture implements PreLaunchEntrypoint {
-  static final List<String> IMAGE_PATHS = List.of(
-    "smoke/item/preview image.png", "smoke/item/raw space.png", "smoke/item/escaped space.png");
+  private static final String CONTENT_PREFIX = "/archive/content/";
+  static final List<String> IMAGE_TARGETS = List.of(
+    "smoke/item/preview image.png", "smoke/item/raw space.png",
+    "smoke/item/escaped space.png?raw=1&size=full");
   static final String TAGS = "{\"TAG_CONFIG\":{\"smoke\":[\"fixture\"]}}";
   static final String DATABASE = database();
   static final long STARTED = System.nanoTime();
@@ -75,8 +77,10 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
     settings.addProperty("requestTimeout", 60);
     settings.addProperty("useCdn", false);
     // 显式声明本地镜像，使生产图片安全策略仅允许这个固定的回环边界。
-    settings.addProperty("customDownloadBase", base() + "content/");
-    settings.addProperty("downloadPath", "schematics/smoke");
+    settings.addProperty("customDownloadBase", mirrorBase());
+    settings.addProperty("downloadPath", "blocked download path");
+    Files.writeString(FabricLoader.getInstance().getGameDir().resolve("blocked download path"),
+      "A regular file must not be used as a download directory");
     settings.addProperty("proxyEnabled", false);
     settings.addProperty("proxyType", "HTTP");
     settings.addProperty("proxyHost", "127.0.0.1");
@@ -94,6 +98,8 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
   private static void serve(HttpExchange exchange, byte[] png) throws IOException {
     try (exchange) {
       String path = exchange.getRequestURI().getRawPath();
+      String query = exchange.getRequestURI().getRawQuery();
+      String target = path + (query == null ? "" : "?" + query);
       byte[] body;
       String contentType;
       if ("/data/release.json".equals(path)) {
@@ -103,9 +109,9 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
       } else if ("/scripts/config.snapshot.json".equals(path)) {
         body = TAGS.getBytes(StandardCharsets.UTF_8);
         contentType = "application/json; charset=utf-8";
-      } else if (IMAGE_PATHS.stream()
-          .anyMatch(image -> path.equals("/content/" + image.replace(" ", "%20")))) {
-        REQUESTED.add(path);
+      } else if (IMAGE_TARGETS.stream()
+          .anyMatch(image -> target.equals(CONTENT_PREFIX + image.replace(" ", "%20")))) {
+        REQUESTED.add(target);
         body = png;
         contentType = "image/png";
       } else {
@@ -146,8 +152,9 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
     tags.add("fixture");
     entry.add("tags", tags);
     entry.addProperty("description", "# Real rendered Markdown\n\n"
-      + "![raw space](<raw space.png>)\n\n![escaped space](escaped%20space.png)");
-    entry.addProperty("preview", "/content/" + IMAGE_PATHS.get(0));
+      + "![raw space](<raw space.png>)\n\n"
+      + "<img src=\"escaped%20space.png?raw=1&amp;size=full\" alt=\"HTML diagram\">");
+    entry.addProperty("preview", "/content/" + IMAGE_TARGETS.get(0));
     entry.addProperty("filename", "fixture.zip");
     entry.addProperty("category", "smoke");
     entry.addProperty("folderPath", "smoke/item");
@@ -162,6 +169,10 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
     return base;
   }
 
+  static String mirrorBase() {
+    return base() + "archive/";
+  }
+
   static Path cacheDirectory() {
     return FabricLoader.getInstance().getGameDir().resolve("config/openst_downloader/archive-v2");
   }
@@ -173,8 +184,8 @@ public final class SmokeFixture implements PreLaunchEntrypoint {
   static void verifyRequests() {
     require(DATABASE_REQUESTS.get() > 0, "Production update request never reached local fixture");
     require(UNEXPECTED_REQUESTS.get() == 0, "Unexpected or double-encoded fixture HTTP path");
-    for (String image : IMAGE_PATHS) {
-      String path = "/content/" + image.replace(" ", "%20");
+    for (String image : IMAGE_TARGETS) {
+      String path = CONTENT_PREFIX + image.replace(" ", "%20");
       require(REQUESTED.contains(path), "Image was not requested by production rendering: " + path);
     }
   }

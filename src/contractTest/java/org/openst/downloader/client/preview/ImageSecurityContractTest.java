@@ -1,9 +1,13 @@
 package org.openst.downloader.client.preview;
 
+import com.google.gson.Gson;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsServer;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -19,12 +23,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
 import javax.net.SocketFactory;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
 import okhttp3.CertificatePinner;
 import okhttp3.tls.HandshakeCertificates;
 import okhttp3.tls.HeldCertificate;
+import org.openst.downloader.archive.MachineEntry;
+import org.openst.downloader.client.markdown.MarkdownRenderer;
+import org.openst.downloader.client.network.UrlBuilder;
 import org.openst.downloader.network.SocksProxyFixture;
 import org.openst.downloader.util.Threads;
 import okhttp3.Dns;
@@ -161,10 +169,16 @@ public final class ImageSecurityContractTest {
     server.setHttpsConfigurator(new HttpsConfigurator(serverTls.sslContext()));
     List<String> hosts = Collections.synchronizedList(new ArrayList<>());
     List<String> names = Collections.synchronizedList(new ArrayList<>());
-    byte[] content = "public TLS image".getBytes(StandardCharsets.UTF_8);
-    server.createContext("/image", exchange -> {
+    BufferedImage source = new BufferedImage(2, 1, BufferedImage.TYPE_INT_RGB);
+    source.setRGB(1, 0, 0xFF12AB34);
+    ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+    ImageIO.write(source, "png", encoded);
+    byte[] content = encoded.toByteArray();
+    List<String> paths = Collections.synchronizedList(new ArrayList<>());
+    server.createContext("/archive/content/装置/", exchange -> {
       try (exchange) {
         hosts.add(exchange.getRequestHeaders().getFirst("Host"));
+        paths.add(exchange.getRequestURI().getPath() + "?" + exchange.getRequestURI().getRawQuery());
         var session = (ExtendedSSLSession) ((HttpsExchange) exchange).getSSLSession();
         for (var name : session.getRequestedServerNames()) {
           names.add(((SNIHostName) name).getAsciiName());
@@ -180,20 +194,41 @@ public final class ImageSecurityContractTest {
       CertificatePinner pins = new CertificatePinner.Builder()
         .add(logicalHost, CertificatePinner.pin(certificate.certificate()))
         .add(PUBLIC.getHostAddress(), CertificatePinner.pin(unrelated.certificate())).build();
-      String url = "https://" + logicalHost + ":" + server.getAddress().getPort() + "/image";
+      String base = "https://" + logicalHost + ":" + server.getAddress().getPort() + "/archive/";
+      MachineEntry entry = new Gson().fromJson("""
+        {"folderPath":"装置/a b"}
+        """, MachineEntry.class);
+      List<String> urls = MarkdownRenderer.render("""
+        ![relative](<raw space.png?raw=1&size=full>)
+
+        <img src="../shared/escaped%20space.png?raw=1&amp;size=full" alt="HTML diagram">
+
+        ![root](/content/装置/shared/diagram.png?raw=1&size=full)
+        """).stream().filter(MarkdownRenderer.MdBlock.ImageBlock.class::isInstance)
+        .map(MarkdownRenderer.MdBlock.ImageBlock.class::cast)
+        .map(image -> UrlBuilder.resolveImageUrl(entry, image.url(), base)).toList();
+      equal(3, urls.size());
       ImageTargetPolicy policy = new ImageTargetPolicy("", host -> List.of(PUBLIC));
+      int index = 0;
       for (Proxy proxy : List.of(Proxy.NO_PROXY,
           new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", socks.port())),
           new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", connect.port())))) {
         OkHttpClient.Builder builder = client().proxy(proxy).certificatePinner(pins)
           .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager());
         if (proxy == Proxy.NO_PROXY) builder.socketFactory(new RoutingSockets(server.getAddress()));
-        equal("public TLS image", new String(PreviewDownload.download(builder.build(), policy, url),
-          StandardCharsets.UTF_8));
+        byte[] downloaded = PreviewDownload.download(builder.build(), policy, urls.get(index++));
+        BufferedImage decoded = ImageIO.read(
+          new ByteArrayInputStream(PreviewDecoder.prepare(downloaded)));
+        equal(2, decoded.getWidth());
+        equal(1, decoded.getHeight());
+        equal(0xFF12AB34, decoded.getRGB(1, 0));
       }
       String authority = logicalHost + ":" + server.getAddress().getPort();
       equal(List.of(authority, authority, authority), hosts);
       equal(List.of(logicalHost, logicalHost, logicalHost), names);
+      equal(List.of("/archive/content/装置/a b/raw space.png?raw=1&size=full",
+        "/archive/content/装置/shared/escaped space.png?raw=1&size=full",
+        "/archive/content/装置/shared/diagram.png?raw=1&size=full"), paths);
       equal(List.of(PUBLIC.getHostAddress()), socks.requestedHosts());
       equal(List.of(PUBLIC.getHostAddress() + ":" + server.getAddress().getPort()),
         connect.requestedTargets());
@@ -202,7 +237,7 @@ public final class ImageSecurityContractTest {
         .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager())
         .certificatePinner(new CertificatePinner.Builder()
           .add(logicalHost, CertificatePinner.pin(unrelated.certificate())).build()).build();
-      rejected(() -> PreviewDownload.download(rejectedPin, policy, url), "Hostname");
+      rejected(() -> PreviewDownload.download(rejectedPin, policy, urls.get(0)), "Hostname");
       equal(3, hosts.size());
     } finally {
       server.stop(0);

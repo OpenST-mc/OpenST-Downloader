@@ -19,6 +19,7 @@ public final class ConfigContractTest {
     isolatesInvalidFields();
     enforcesIntegralBounds();
     roundTripsUtf8AndPublishesAfterSave();
+    rejectsInvalidDirectoryWithoutChangingSavedSettings();
     preservesMalformedFilesUntilExplicitSave();
     preservesOversizedAndUnreadableFiles();
     failedReplacementPreservesSnapshotAndCleansTemp();
@@ -163,8 +164,11 @@ public final class ConfigContractTest {
     try (Fixture fixture = new Fixture()) {
       DownloaderConfig config = DownloaderConfig.load(fixture.file);
       Values previous = config.values();
+      String directory = fixture.directory.resolve("用户 下载目录")
+        .resolve("long directory name beyond the edit box default limit")
+        .resolve("投影 'quoted'").toAbsolutePath().toString();
       Values next = new Values(22, false, "https://镜像.invalid/a,}/?q=/*literal*/",
-        "E:\\用户\\投影 'quoted'", true, "socks", "代理.invalid", 65535);
+        directory, true, "socks", "代理.invalid", 65535);
       config.save(next);
       equal(next, config.values());
       equal(DownloaderConfig.defaults(), previous);
@@ -174,6 +178,30 @@ public final class ConfigContractTest {
         throw new AssertionError("Saved configuration lost UTF-8 text");
       }
       fixture.onlyFiles("openst-downloader.json5");
+    }
+  }
+
+  private static void rejectsInvalidDirectoryWithoutChangingSavedSettings() throws Exception {
+    try (Fixture fixture = new Fixture()) {
+      DownloaderConfig config = DownloaderConfig.load(fixture.file);
+      Values saved = new Values(29, false, "", "用户 下载/投影", false, "HTTP", "", 1080);
+      config.save(saved);
+      byte[] previous = Files.readAllBytes(fixture.file);
+      try {
+        config.save(new Values(41, true, "", "invalid\0directory", false, "HTTP", "", 1080));
+        throw new AssertionError("Invalid directory was saved");
+      } catch (java.nio.file.InvalidPathException expected) {
+        equal(saved, config.values());
+        equal(saved, DownloaderConfig.load(fixture.file).values());
+        equalBytes(previous, Files.readAllBytes(fixture.file));
+      }
+      String invalid = "{requestTimeout: 47, useCdn: false, downloadPath: 'bad\\u0000path'}";
+      fixture.write(invalid);
+      Values loaded = DownloaderConfig.load(fixture.file).values();
+      equal(47, loaded.requestTimeout());
+      equal(false, loaded.useCdn());
+      equal(DownloaderConfig.defaults().downloadPath(), loaded.downloadPath());
+      fixture.unchanged(invalid);
     }
   }
 

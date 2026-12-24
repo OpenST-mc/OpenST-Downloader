@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -28,6 +29,7 @@ public final class PreviewContractTest {
     validatesOptionalImageMetadata();
     downloadsAtTheHttpBoundary();
     preservesDecodedResolutionAndPixels();
+    preservesArchiveDiagramResolution();
     decodesPngLargerThanNativeStack();
     decodesBundledWebpWithoutResizing();
     bundledMacDecodersMatchTheirArchitectures();
@@ -35,6 +37,12 @@ public final class PreviewContractTest {
     rejectsInvalidImages();
     publishesOnlyAfterUploadAndInvalidatesStaleWork();
     keepsVisibleTextureDuringRetryAndBoundsResources();
+    for (String fixture : args) {
+      try (var decoded = PreviewLoader.decodeImage(Files.readAllBytes(Path.of(fixture)))) {
+        equal(4115, decoded.getWidth());
+        equal(3720, decoded.getHeight());
+      }
+    }
     System.out.println("Preview contracts verified");
   }
 
@@ -45,13 +53,13 @@ public final class PreviewContractTest {
        "display":"/content/装置/a b/display.webp",
        "original":"/content/装置/a b/original +#.png"}
       """, MachineEntry.class);
-    String base = "https://media.invalid/content/";
-    String folder = base + "%E8%A3%85%E7%BD%AE/a%20b/";
+    String base = "https://media.invalid/archive/main/";
+    String folder = base + "content/%E8%A3%85%E7%BD%AE/a%20b/";
     equal(folder + "original%20%2B%23.png", UrlBuilder.buildPreviewUrl(entry, base));
     equal("/content/装置/a b/preview.webp", entry.getPreview());
     equal(folder + "caption%20%2B%23.png",
       UrlBuilder.resolveImageUrl(entry, "caption %2B%23.png", base));
-    equal(base + "shared/pic.png",
+    equal(base + "content/shared/pic.png",
       UrlBuilder.resolveImageUrl(entry, "/content/shared/pic.png", base));
     equal("https://example.invalid/a%20b.png?x=1",
       UrlBuilder.resolveImageUrl(entry, "https://example.invalid/a%20b.png?x=1", base));
@@ -60,11 +68,11 @@ public final class PreviewContractTest {
     MachineEntry display = gson.fromJson("""
       {"folderPath":"x","preview":"/content/x/p.webp","display":"/content/x/d.png"}
       """, MachineEntry.class);
-    equal(base + "x/d.png", UrlBuilder.buildPreviewUrl(display, base));
+    equal(base + "content/x/d.png", UrlBuilder.buildPreviewUrl(display, base));
     MachineEntry preview = gson.fromJson("""
       {"folderPath":"x","preview":"/content/x/p.webp","thumbnail":"/content/x/thumb.webp"}
       """, MachineEntry.class);
-    equal(base + "x/p.webp", UrlBuilder.buildPreviewUrl(preview, base));
+    equal(base + "content/x/p.webp", UrlBuilder.buildPreviewUrl(preview, base));
   }
 
   private static void validatesOptionalImageMetadata() {
@@ -146,6 +154,29 @@ public final class PreviewContractTest {
       equal(640, decoded.getWidth());
       equal(320, decoded.getHeight());
       if (format.equals("png")) equal(0xFFFF0000, decoded.getRGB(319, 159));
+    }
+  }
+
+  private static void preservesArchiveDiagramResolution() throws Exception {
+    // why: 真实归档流程图为 4115×3720；用低位深 PNG 保留相同边界而不保存远端素材。
+    byte[] bytes = diagramPng(4115, 3720);
+    try (var decoded = PreviewLoader.decodeImage(bytes)) {
+      equal(4115, decoded.getWidth());
+      equal(3720, decoded.getHeight());
+      equal(0xFF000000, PlatformTextures.getAbgr(decoded, 0, 0));
+      equal(0xFFFFFFFF, PlatformTextures.getAbgr(decoded, 4114, 3719));
+    }
+  }
+
+  private static byte[] diagramPng(int width, int height) throws IOException {
+    BufferedImage source = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_BINARY);
+    try {
+      source.setRGB(width - 1, height - 1, 0xFFFFFFFF);
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      ImageIO.write(source, "png", bytes);
+      return bytes.toByteArray();
+    } finally {
+      source.flush();
     }
   }
 
@@ -260,6 +291,7 @@ public final class PreviewContractTest {
     for (byte[] oversized : List.of(extended, lossy, lossless)) {
       assertRejected(oversized, "pixel limit");
     }
+    assertRejected(diagramPng(4097, 4096), "pixel limit");
     assertRejected(Arrays.copyOf(webpFixture(), 30), "WebP decoder failed");
   }
 

@@ -70,6 +70,7 @@ public final class ClientSmoke implements ClientModInitializer {
   private int frameBaseline;
   private long observeUntil;
   private byte[] savedConfigBytes;
+  private Path selectedDownloadDirectory;
   private Throwable renderFailure;
   private CompletableFuture<Path> detailScreenshot;
   private CompletableFuture<Path> settingsScreenshot;
@@ -145,7 +146,7 @@ public final class ClientSmoke implements ClientModInitializer {
           if (imageFrames < 3 || !SmokeFixture.updateRequested()
               || !screenshotSaved(detailScreenshot, "detailScreenshot")) return;
           SmokeFixture.verifyRequests();
-          observations.setProperty("textures", "preview,markdown-raw-space,markdown-percent20");
+          observations.setProperty("textures", "preview,markdown-raw-space,html-percent20-query");
           observations.setProperty("textureDimensions", "32x16");
           observations.setProperty("imageFrames", Integer.toString(imageFrames));
           int panelWidth = Math.min(340, archive.width - 10);
@@ -166,7 +167,8 @@ public final class ClientSmoke implements ClientModInitializer {
           requireScreen(client, settings);
           if (settingsFrames - frameBaseline < 2
               || !screenshotSaved(settingsScreenshot, "settingsScreenshot")) return;
-          editTimeout("45");
+          editSetting(0, 0, "45");
+          editSetting(2, 3, selectedDownloadDirectory.toString());
           observations.setProperty("settingsTyped", "45");
           frameBaseline = settingsFrames;
           stage = Stage.EDITED;
@@ -180,8 +182,10 @@ public final class ClientSmoke implements ClientModInitializer {
           SmokeFixture.require(OpenSTDownloader.CONFIG.values().requestTimeout() == 45
               && DownloaderConfig.load(file).values().requestTimeout() == 45,
             "Settings Save did not persist the typed timeout in isolated config");
+          verifySavedDirectory("Settings Save");
           savedConfigBytes = Files.readAllBytes(file);
           observations.setProperty("settingsSaved", "true");
+          observations.setProperty("downloadDirectory", selectedDownloadDirectory.toString());
           frameBaseline = archiveFrames;
           stage = Stage.REOPEN_SETTINGS;
         }
@@ -194,7 +198,12 @@ public final class ClientSmoke implements ClientModInitializer {
         case CANCEL -> {
           requireScreen(client, settings);
           if (settingsFrames - frameBaseline < 2) return;
-          editTimeout("46");
+          EditBox directory = settings.children().stream().filter(EditBox.class::isInstance)
+            .map(EditBox.class::cast).skip(2).findFirst().orElseThrow();
+          SmokeFixture.require(selectedDownloadDirectory.toString().equals(directory.getValue()),
+            "Reopened settings did not preserve the complete absolute download directory");
+          editSetting(0, 0, "46");
+          editSetting(2, 3, selectedDownloadDirectory.resolve("cancelled directory").toString());
           observations.setProperty("settingsCancelTyped", "46");
           frameBaseline = settingsFrames;
           stage = Stage.CANCEL_EDITED;
@@ -202,10 +211,10 @@ public final class ClientSmoke implements ClientModInitializer {
         case CANCEL_EDITED -> {
           requireScreen(client, settings);
           if (settingsFrames <= frameBaseline) return;
-          verifySavedTimeout("Editing before Cancel");
+          verifySavedSettings("Editing before Cancel");
           clickSettingsButton(1);
           requireScreen(client, archive);
-          verifySavedTimeout("Settings Cancel");
+          verifySavedSettings("Settings Cancel");
           observations.setProperty("settingsCancelled", "true");
           SmokeFixture.require(click(archive, 200, 15), "Cannot reopen observed detail");
           long seconds = Long.parseLong(
@@ -244,7 +253,7 @@ public final class ClientSmoke implements ClientModInitializer {
     observations.setProperty("token", SmokeFixture.requiredProperty("openst.smoke.token"));
     observations.setProperty("java", System.getProperty("java.version"));
     observations.setProperty("customDownloadBase", DefaultConfig.customDownloadBase());
-    SmokeFixture.require(DefaultConfig.customDownloadBase().equals(SmokeFixture.base() + "content/"),
+    SmokeFixture.require(DefaultConfig.customDownloadBase().equals(SmokeFixture.mirrorBase()),
       "Production image loader is not using the explicit loopback mirror");
     String backend;
     //? if >=26.2 {
@@ -266,14 +275,18 @@ public final class ClientSmoke implements ClientModInitializer {
     SmokeFixture.require(data.getTotalCount() == 1, "Isolated archive fixture was not loaded");
     state = new ScreenState(Arrays.asList(data.getEntries()), data.getTagRoot());
     state.setUiUpdateCallback(client::execute);
-    downloads = new DownloadManager(
-      FabricLoader.getInstance().getGameDir().resolve("schematics/smoke"));
+    Path gameDirectory = FabricLoader.getInstance().getGameDir();
+    selectedDownloadDirectory = gameDirectory.resolve("custom downloads")
+      .resolve("中文路径 with spaces beyond the default text limit").toAbsolutePath().normalize();
+    downloads = new DownloadManager(() -> gameDirectory.resolve(DefaultConfig.downloadPath()));
     var entry = data.getEntries()[0];
     imageUrls = List.of(UrlBuilder.buildPreviewUrl(entry),
       UrlBuilder.resolveImageUrl(entry, "raw space.png"),
-      UrlBuilder.resolveImageUrl(entry, "escaped%20space.png"));
+      UrlBuilder.resolveImageUrl(entry, "escaped%20space.png?raw=1&size=full"));
     archive = new OpenSTScreen(state, downloads);
     PlatformClient.setScreen(client, archive);
+    SmokeFixture.require(!state.isDownloadsAllowed(),
+      "A regular file was incorrectly accepted as a writable download directory");
     SmokeFixture.require(archive.width >= 1000 && archive.height >= 800,
       "Smoke window is too small for all fixture images: " + archive.width + "x" + archive.height);
     observations.setProperty("window", archive.width + "x" + archive.height);
@@ -306,13 +319,13 @@ public final class ClientSmoke implements ClientModInitializer {
     frameBaseline = settingsFrames;
   }
 
-  private void editTimeout(String value) {
+  private void editSetting(int fieldIndex, int row, String value) {
     EditBox box = settings.children().stream().filter(EditBox.class::isInstance)
-      .map(EditBox.class::cast).findFirst().orElseThrow();
+      .map(EditBox.class::cast).skip(fieldIndex).findFirst().orElseThrow();
     int formWidth = Math.min(540, settings.width - 20);
     int inputX = (settings.width - formWidth) / 2 + Math.min(180, (formWidth - 8) / 2) + 8;
     int top = Math.max(20, (settings.height - 240) / 2 + 20);
-    SmokeFixture.require(click(settings, inputX + 8, top + 8),
+    SmokeFixture.require(click(settings, inputX + 8, top + row * 20 + 8),
       "Settings text field did not handle focus click");
     SmokeFixture.require(settings.getFocused() == box && box.isFocused(),
       "Click did not focus the native settings text field");
@@ -324,13 +337,26 @@ public final class ClientSmoke implements ClientModInitializer {
       "Native character events did not replace selected settings text: " + box.getValue());
   }
 
-  private void verifySavedTimeout(String action) throws IOException {
+  private void verifySavedSettings(String action) throws IOException {
     Path file = FabricLoader.getInstance().getConfigDir().resolve("openst-downloader.json5");
     SmokeFixture.require(OpenSTDownloader.CONFIG.values().requestTimeout() == 45
         && DownloaderConfig.load(file).values().requestTimeout() == 45,
       action + " overwrote the saved timeout in memory or on disk");
     SmokeFixture.require(Arrays.equals(savedConfigBytes, Files.readAllBytes(file)),
       action + " overwrote the saved config file");
+    verifySavedDirectory(action);
+  }
+
+  private void verifySavedDirectory(String action) {
+    Path file = FabricLoader.getInstance().getConfigDir().resolve("openst-downloader.json5");
+    String expected = selectedDownloadDirectory.toString();
+    SmokeFixture.require(expected.equals(OpenSTDownloader.CONFIG.values().downloadPath())
+        && expected.equals(DownloaderConfig.load(file).values().downloadPath())
+        && selectedDownloadDirectory.equals(downloads.getSchematicsDir())
+        && state.isDownloadsAllowed(),
+      action + " did not preserve the saved directory or restore the live download gate");
+    SmokeFixture.require(DefaultConfig.customDownloadBase().equals(SmokeFixture.mirrorBase()),
+      action + " changed the repository-root image mirror");
   }
 
   private static CompletableFuture<Path> screenshot(String name) {

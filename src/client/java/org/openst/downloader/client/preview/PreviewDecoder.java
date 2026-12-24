@@ -16,7 +16,8 @@ import javax.imageio.stream.ImageInputStream;
 
 final class PreviewDecoder {
   static final int MAX_BYTES = 32 * 1024 * 1024;
-  static final long MAX_PIXELS = 8L * 1024 * 1024;
+  // why: 归档流程图可达 4115×3720，单图上限与纹理缓存的总像素预算保持一致。
+  static final long MAX_PIXELS = 16L * 1024 * 1024;
   private static Path executable;
 
   private PreviewDecoder() {}

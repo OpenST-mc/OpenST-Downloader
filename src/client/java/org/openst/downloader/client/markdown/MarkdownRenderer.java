@@ -1,11 +1,18 @@
 package org.openst.downloader.client.markdown;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
+import javax.swing.text.MutableAttributeSet;
+import javax.swing.text.html.HTML;
+import javax.swing.text.html.HTMLEditorKit;
+import javax.swing.text.html.parser.ParserDelegator;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
@@ -149,7 +156,9 @@ public final class MarkdownRenderer {
       } else if (node instanceof org.commonmark.ext.gfm.tables.TableBlock table) {
         table(table, indent);
       } else if (node instanceof HtmlBlock html) {
-        blocks.add(new MdBlock.TextBlock(Component.literal(html.getLiteral()), indent, quote));
+        InlineOutput output = new InlineOutput(indent, quote, true);
+        html(html.getLiteral(), Style.EMPTY, output, true);
+        output.flush();
       } else {
         blocks.add(new MdBlock.TextBlock(Component.literal(original(node)), indent, quote));
       }
@@ -284,11 +293,79 @@ public final class MarkdownRenderer {
             output.append(original(image), style.withClickEvent(null));
           }
         } else if (node instanceof HtmlInline html) {
-          output.append(html.getLiteral(), style);
+          html(html.getLiteral(), style, output, false);
         } else {
           output.append(original(node), style);
         }
       }
+    }
+
+    private void html(String literal, Style style, InlineOutput output, boolean block) {
+      String rawTag = rawHtmlTag(literal);
+      if (!block && (!output.rawHtml.isEmpty() || !rawTag.isEmpty())) {
+        if (output.rawHtml.isEmpty() && !literal.startsWith("</")) output.rawHtml = rawTag;
+        else if (literal.startsWith("</") && rawTag.equals(output.rawHtml)) output.rawHtml = "";
+        output.append(literal, style);
+        return;
+      }
+      if (!output.images) {
+        output.append(literal, style);
+        return;
+      }
+      int[] cursor = {0};
+      var callback = new HTMLEditorKit.ParserCallback() {
+        @Override public void handleSimpleTag(HTML.Tag tag, MutableAttributeSet attributes,
+            int position) {
+          Object source = attributes.getAttribute(HTML.Attribute.SRC);
+          if (tag != HTML.Tag.IMG || !(source instanceof String url) || !safeUrl(url, true)) {
+            return;
+          }
+          int end = htmlTagEnd(literal, position);
+          if (end < 0) return;
+          String before = literal.substring(cursor[0], position);
+          if (!block || !before.isBlank()) output.append(before, style);
+          output.flush();
+          Object alt = attributes.getAttribute(HTML.Attribute.ALT);
+          blocks.add(new MdBlock.ImageBlock(url, alt instanceof String text ? text : "",
+            output.indent));
+          cursor[0] = end;
+        }
+      };
+      try {
+        // why: 只读取 img 属性；实体、引号和注释由 JDK 解析，其他 HTML 不执行也不丢弃。
+        new ParserDelegator().parse(new StringReader(literal), callback, true);
+      } catch (IOException error) {
+        throw new IllegalStateException("Cannot parse in-memory HTML", error);
+      }
+      String after = literal.substring(cursor[0]);
+      if (cursor[0] == 0 || !block || !after.isBlank()) output.append(after, style);
+    }
+
+    private static int htmlTagEnd(String literal, int start) {
+      char quote = 0;
+      for (int i = start + 1; i < literal.length(); i++) {
+        char value = literal.charAt(i);
+        if (quote != 0) {
+          if (value == quote) quote = 0;
+        } else if (value == '"' || value == '\'') {
+          quote = value;
+        } else if (value == '>') {
+          return i + 1;
+        }
+      }
+      return -1;
+    }
+
+    private static String rawHtmlTag(String literal) {
+      int start = literal.startsWith("</") ? 2 : 1;
+      int end = start;
+      while (end < literal.length() && Character.isLetter(literal.charAt(end))) end++;
+      String name = literal.substring(start, end).toLowerCase(Locale.ROOT);
+      return switch (name) {
+        case "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+          "plaintext" -> name;
+        default -> "";
+      };
     }
 
     private static void pushInlines(Deque<InlineWork> pending, Node parent, Style style) {
@@ -346,6 +423,7 @@ public final class MarkdownRenderer {
       private final boolean images;
       private MutableComponent text = Component.empty();
       private boolean hasText;
+      private String rawHtml = "";
 
       private InlineOutput(int indent, boolean quote, boolean images) {
         this.indent = indent;

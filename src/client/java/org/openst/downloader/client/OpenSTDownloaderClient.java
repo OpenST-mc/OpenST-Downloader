@@ -50,7 +50,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
     dataManager = new DataManager();
     cacheManager = new CacheManager();
-    downloadManager = new DownloadManager(cacheManager.getSchematicsDir());
+    downloadManager = new DownloadManager(cacheManager::getSchematicsDir);
     ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
       try {
         PreviewLoader.shutdown();
@@ -68,7 +68,6 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
   private void loadData() {
     try {
       cacheManager.ensureCacheDir();
-      cacheManager.ensureSchematicsDir();
 
       if (cacheManager.hasLocalCache()) {
         String storedSha = cacheManager.readStoredSha256();
@@ -102,7 +101,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
     screenState = new ScreenState(
       Arrays.asList(dataManager.getEntries()), dataManager.getTagRoot());
-    boolean writable = cacheManager.schematicsDirIsWritable();
+    boolean writable = downloadManager.isDirectoryWritable();
     if (!writable) {
       LOGGER.warn("Schematics dir is not writable: {}", cacheManager.getSchematicsDir());
       Minecraft.getInstance().execute(() ->
@@ -217,7 +216,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
       dataManager = updated;
       screenState = new ScreenState(
         Arrays.asList(dataManager.getEntries()), dataManager.getTagRoot());
-      boolean writable = cacheManager.schematicsDirIsWritable();
+      boolean writable = downloadManager.isDirectoryWritable();
       screenState.setDownloadsAllowed(writable);
       LOGGER.info("Reloaded {} machines", dataManager.getTotalCount());
     } catch (Exception e) {

@@ -15,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import net.fabricmc.loader.api.FabricLoader;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -35,12 +36,12 @@ public class DownloadManager {
     Threads.daemonFactory("openst-download-cancel-"));
   private final OkHttpClient httpClient;
   private final ThreadPoolExecutor executor;
-  private final Path schematicsDir;
+  private final Supplier<Path> schematicsDirectory;
   private final int requestTimeoutSeconds;
   private final LitematicStorage storage;
 
-  public DownloadManager(Path schematicsDir) {
-    this(schematicsDir,
+  public DownloadManager(Supplier<Path> schematicsDirectory) {
+    this(schematicsDirectory,
       DefaultConfig.httpClientBuilder(DefaultConfig.requestTimeout()).build(),
       DefaultConfig.requestTimeout(),
       FabricLoader.getInstance().getConfigDir().resolve("openst_downloader/tools"),
@@ -53,7 +54,13 @@ public class DownloadManager {
 
   DownloadManager(Path schematicsDir, OkHttpClient httpClient, int requestTimeoutSeconds,
       Path cacheDirectory, int concurrentDownloads) {
-    this.schematicsDir = schematicsDir;
+    this(() -> schematicsDir, httpClient, requestTimeoutSeconds, cacheDirectory,
+      concurrentDownloads);
+  }
+
+  DownloadManager(Supplier<Path> schematicsDirectory, OkHttpClient httpClient,
+      int requestTimeoutSeconds, Path cacheDirectory, int concurrentDownloads) {
+    this.schematicsDirectory = schematicsDirectory;
     this.httpClient = httpClient;
     this.requestTimeoutSeconds = requestTimeoutSeconds;
     this.storage = new LitematicStorage(httpClient, cacheDirectory);
@@ -64,7 +71,23 @@ public class DownloadManager {
   }
 
   public Path getSchematicsDir() {
-    return schematicsDir;
+    return schematicsDirectory.get();
+  }
+
+  public boolean isDirectoryWritable() {
+    try {
+      Path directory = getSchematicsDir();
+      Files.createDirectories(directory);
+      Path probe = Files.createTempFile(directory, ".openst-write-", ".tmp");
+      try {
+        Files.writeString(probe, "test");
+      } finally {
+        Files.deleteIfExists(probe);
+      }
+      return true;
+    } catch (IOException error) {
+      return false;
+    }
   }
 
   public void startDownload(DownloadTask task, Runnable onComplete) {
@@ -150,6 +173,8 @@ public class DownloadManager {
 
   private void doDownload(DownloadTask task) throws IOException, InterruptedException {
     checkCancelled(task);
+    // why: 新任务读取已保存的目录，在途任务的临时文件与发布目标保持同一快照。
+    Path schematicsDir = getSchematicsDir();
     Files.createDirectories(schematicsDir);
     Path targetPath = schematicsDir.resolve(task.getFilename());
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -197,7 +222,7 @@ public class DownloadManager {
             checkCancelled(task);
             Files.move(verifiedPath, targetPath, StandardCopyOption.ATOMIC_MOVE,
               StandardCopyOption.REPLACE_EXISTING);
-            task.setState(DownloadTask.State.DONE);
+            task.complete(targetPath.toAbsolutePath());
           }
         } finally {
           PUBLICATION.unlock();

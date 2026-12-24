@@ -7,7 +7,7 @@ import java.util.List;
 import org.openst.downloader.archive.MachineEntry;
 
 public final class ImageUrlContractTest {
-  private static final String BASE = "https://media.invalid/content/";
+  private static final String BASE = "https://media.invalid/archive/main/";
   private static final String FOLDER = "装置/a b+c#%20";
 
   public static void main(String[] args) {
@@ -34,15 +34,15 @@ public final class ImageUrlContractTest {
 
   private static void preservesEscapedRelativeNamesAndUriComponents() {
     URI image = resolved("images/a%20b+%23%25.png?size=full+raw&name=a%20b#full view");
-    equal("/content/" + FOLDER + "/images/a b+#%.png", image.getPath());
+    equal("/archive/main/content/" + FOLDER + "/images/a b+#%.png", image.getPath());
     equal("size=full+raw&name=a%20b", image.getRawQuery());
     equal("full view", image.getFragment());
     contains(image.getRawPath(), "/images/a%20b+%23%25.png");
     URI anchor = resolved("images/picture.png#caption");
-    equal("/content/" + FOLDER + "/images/picture.png", anchor.getPath());
+    equal("/archive/main/content/" + FOLDER + "/images/picture.png", anchor.getPath());
     equal("caption", anchor.getFragment());
     URI root = resolved("/content/shared/a%20b.png?raw=1#detail");
-    equal("/content/shared/a b.png", root.getPath());
+    equal("/archive/main/content/shared/a b.png", root.getPath());
     equal("raw=1", root.getRawQuery());
     equal("detail", root.getFragment());
   }
@@ -52,28 +52,31 @@ public final class ImageUrlContractTest {
     String original = "/content/" + FOLDER + "/原图 +#%20.png";
     MachineEntry entry = entry(filename, original, "display.png", "preview.webp");
     URI download = URI.create(UrlBuilder.buildDownloadUrl(entry, BASE));
-    equal("/content/" + FOLDER + "/" + filename, download.getPath());
+    equal("/archive/main/content/" + FOLDER + "/" + filename, download.getPath());
     equal(null, download.getQuery());
     equal(null, download.getFragment());
     equal(original, entry.getOriginal());
     equal(FOLDER, entry.getFolderPath());
     equal(filename, entry.getFilename());
-    equal(original, URI.create(UrlBuilder.buildPreviewUrl(entry, BASE)).getPath());
+    equal("/archive/main" + original,
+      URI.create(UrlBuilder.buildPreviewUrl(entry, BASE)).getPath());
     String display = "/content/" + FOLDER + "/展示 +#%.png";
     MachineEntry displayEntry = entry(filename, null, display, "preview.webp");
-    equal(display, URI.create(UrlBuilder.buildPreviewUrl(displayEntry, BASE)).getPath());
+    equal("/archive/main" + display,
+      URI.create(UrlBuilder.buildPreviewUrl(displayEntry, BASE)).getPath());
     String preview = "/content/" + FOLDER + "/预览 +#%.webp";
     MachineEntry previewEntry = entry(filename, null, null, preview);
-    equal(preview, URI.create(UrlBuilder.buildPreviewUrl(previewEntry, BASE)).getPath());
+    equal("/archive/main" + preview,
+      URI.create(UrlBuilder.buildPreviewUrl(previewEntry, BASE)).getPath());
     URI relative = resolved("images/图片 +%23%25.png");
-    equal("/content/" + FOLDER + "/images/图片 +#%.png", relative.getPath());
+    equal("/archive/main/content/" + FOLDER + "/images/图片 +#%.png", relative.getPath());
   }
 
   private static void normalizesRelativePathsWithinTheRepository() {
     URI image = resolved("images/.././a%20b.png");
-    equal("/content/" + FOLDER + "/a b.png", image.getPath());
+    equal("/archive/main/content/" + FOLDER + "/a b.png", image.getPath());
     URI parent = resolved("../shared/picture.png");
-    equal("/content/装置/shared/picture.png", parent.getPath());
+    equal("/archive/main/content/装置/shared/picture.png", parent.getPath());
     equal("", resolve("../../../outside.png"));
   }
 
