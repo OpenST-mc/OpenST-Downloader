@@ -37,35 +37,85 @@ public final class UrlBuilder {
   }
 
   public static String resolveImageUrl(MachineEntry entry, String path, String base) {
-    if (path == null || path.isBlank()) return "";
-    if (path.matches("(?i)^https?://.*")) {
-      try {
-        URI uri = URI.create(path);
-        return uri.getHost() != null && uri.getUserInfo() == null ? path : "";
-      } catch (IllegalArgumentException e) {
+    if (path == null || path.isBlank() || path.startsWith("//")
+        || path.indexOf('\\') >= 0 || path.chars().anyMatch(Character::isISOControl)) return "";
+    try {
+      // 元数据是原始文件名，Markdown 则是 URI 引用；已有转义不能再次编码。
+      URI reference = URI.create(path.replace(" ", "%20"));
+      if (hasEscapedControl(reference.toString()) || !hasSafeImagePath(reference.getRawPath())) {
         return "";
       }
-    }
-    if (path.startsWith("//") || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0
-        || path.chars().anyMatch(c -> c < 32 || c == 127)) return "";
-    String relative;
-    if (path.startsWith("/content/")) {
-      relative = path.substring("/content/".length());
-    } else {
-      if (path.startsWith("/")) return "";
-      relative = entry.getFolderPath() + "/" + path;
-    }
-    List<String> segments = new ArrayList<>();
-    for (String segment : relative.split("/", -1)) {
-      if (segment.equals(".") || segment.isEmpty()) continue;
-      if (segment.equals("..")) {
-        if (segments.isEmpty()) return "";
-        segments.removeLast();
-      } else {
-        segments.add(segment);
+      if (reference.isAbsolute()) {
+        String scheme = reference.getScheme();
+        if (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https")) return "";
+        if (reference.getHost() == null || reference.getRawUserInfo() != null) return "";
+        return reference.toASCIIString();
       }
+      if (reference.getRawAuthority() != null) return "";
+      String relative = reference.getRawPath();
+      if (relative.startsWith("/content/")) {
+        relative = relative.substring("/content/".length());
+      } else {
+        if (relative.startsWith("/")) return "";
+        relative = encodePath(entry.getFolderPath()) + "/" + relative;
+      }
+      List<String> segments = new ArrayList<>();
+      for (String segment : relative.split("/", -1)) {
+        if (segment.equals(".") || segment.isEmpty()) continue;
+        if (segment.equals("..")) {
+          if (segments.isEmpty()) return "";
+          segments.removeLast();
+        } else {
+          segments.add(segment);
+        }
+      }
+      if (segments.isEmpty()) return "";
+      String result = join(base, String.join("/", segments));
+      if (reference.getRawQuery() != null) result += "?" + reference.getRawQuery();
+      if (reference.getRawFragment() != null) result += "#" + reference.getRawFragment();
+      return URI.create(result).toASCIIString();
+    } catch (IllegalArgumentException e) {
+      return "";
     }
-    return segments.isEmpty() ? "" : join(base, encodePath(String.join("/", segments)));
+  }
+
+  private static boolean hasEscapedControl(String reference) {
+    int cursor = 0;
+    while (cursor < reference.length()) {
+      if (reference.charAt(cursor++) != '%') continue;
+      int value = escapedByte(reference, cursor - 1);
+      if (value < 32 || value == 127 || value == '\\') return true;
+      cursor += 2;
+    }
+    return false;
+  }
+
+  private static boolean hasSafeImagePath(String path) {
+    if (path == null) return false;
+    for (String segment : path.split("/", -1)) {
+      if (segment.indexOf('%') < 0) continue;
+      // 只检查单段中的结构字符，禁止解码后新增分隔符或父目录；不解码整个路径。
+      int dots = 0;
+      boolean onlyDots = true;
+      int cursor = 0;
+      while (cursor < segment.length()) {
+        int value = segment.charAt(cursor++);
+        if (value == '%') {
+          value = escapedByte(segment, cursor - 1);
+          if (value == '/' || value == '\\') return false;
+          cursor += 2;
+        }
+        if (value == '.') dots++;
+        else onlyDots = false;
+      }
+      if (onlyDots && (dots == 1 || dots == 2)) return false;
+    }
+    return true;
+  }
+
+  private static int escapedByte(String text, int percent) {
+    return Character.digit(text.charAt(percent + 1), 16) * 16
+      + Character.digit(text.charAt(percent + 2), 16);
   }
 
   private static String join(String base, String path) {

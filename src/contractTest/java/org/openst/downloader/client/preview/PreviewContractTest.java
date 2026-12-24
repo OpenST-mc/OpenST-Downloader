@@ -47,7 +47,7 @@ public final class PreviewContractTest {
     equal(folder + "original%20%2B%23.png", UrlBuilder.buildPreviewUrl(entry, base));
     equal("/content/装置/a b/preview.webp", entry.getPreview());
     equal(folder + "caption%20%2B%23.png",
-      UrlBuilder.resolveImageUrl(entry, "caption +#.png", base));
+      UrlBuilder.resolveImageUrl(entry, "caption %2B%23.png", base));
     equal(base + "shared/pic.png",
       UrlBuilder.resolveImageUrl(entry, "/content/shared/pic.png", base));
     equal("https://example.invalid/a%20b.png?x=1",
