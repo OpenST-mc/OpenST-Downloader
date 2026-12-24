@@ -494,35 +494,41 @@ public final class DownloadContractTest {
       other[other.length - 1] = 1;
       fixture.serve("/first/shared.zip", ZIP);
       fixture.serve("/second/shared.zip", other);
-      DownloadTask first = fixture.task("first", "shared.zip", "first", digest(ZIP));
-      DownloadTask second = fixture.task("second", "shared.zip", "second", digest(other));
-      CountDownLatch received = new CountDownLatch(2);
-      java.util.function.Consumer<DownloadTask> barrier = task -> {
-        if (task.getState() == DownloadTask.State.DOWNLOADING
-            && task.getDownloadedBytes() == ZIP.length) {
-          received.countDown();
-          try {
-            await(received);
-          } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(error);
-          }
-        }
-      };
-      first.setOnProgress(barrier);
-      second.setOnProgress(barrier);
-      CompletableFuture<Boolean> one = fixture.start(first);
-      CompletableFuture<Boolean> two = fixture.start(second);
-      one.get(5, TimeUnit.SECONDS);
-      two.get(5, TimeUnit.SECONDS);
-      equal(DownloadTask.State.DONE, first.getState());
-      equal(DownloadTask.State.DONE, second.getState());
-      String actual = digest(Files.readAllBytes(fixture.directory.resolve("shared.zip")));
-      if (!actual.equals(digest(ZIP)) && !actual.equals(digest(other))) {
-        throw new AssertionError("Concurrent publication corrupted the original archive");
+      for (int round = 0; round < 16; round++) {
+        publishConcurrentPair(fixture, other);
       }
-      fixture.onlyFiles("shared.zip");
     }
+  }
+
+  private static void publishConcurrentPair(Fixture fixture, byte[] other) throws Exception {
+    DownloadTask first = fixture.task("first", "shared.zip", "first", digest(ZIP));
+    DownloadTask second = fixture.task("second", "shared.zip", "second", digest(other));
+    CountDownLatch received = new CountDownLatch(2);
+    java.util.function.Consumer<DownloadTask> barrier = task -> {
+      if (task.getState() == DownloadTask.State.DOWNLOADING
+          && task.getDownloadedBytes() == ZIP.length) {
+        received.countDown();
+        try {
+          await(received);
+        } catch (InterruptedException error) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError(error);
+        }
+      }
+    };
+    first.setOnProgress(barrier);
+    second.setOnProgress(barrier);
+    CompletableFuture<Boolean> one = fixture.start(first);
+    CompletableFuture<Boolean> two = fixture.start(second);
+    one.get(5, TimeUnit.SECONDS);
+    two.get(5, TimeUnit.SECONDS);
+    equal(DownloadTask.State.DONE, first.getState());
+    equal(DownloadTask.State.DONE, second.getState());
+    String actual = digest(Files.readAllBytes(fixture.directory.resolve("shared.zip")));
+    if (!actual.equals(digest(ZIP)) && !actual.equals(digest(other))) {
+      throw new AssertionError("Concurrent publication corrupted the original archive");
+    }
+    fixture.onlyFiles("shared.zip");
   }
 
   private static final class Fixture implements AutoCloseable {

@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.locks.ReentrantLock;
 import net.fabricmc.loader.api.FabricLoader;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -25,6 +26,7 @@ import org.slf4j.LoggerFactory;
 public class DownloadManager {
   private static final Logger LOGGER = LoggerFactory.getLogger(DownloadManager.class);
   private static final int MAX_ATTEMPTS = 3;
+  private static final ReentrantLock PUBLICATION = new ReentrantLock();
   private final OkHttpClient httpClient;
   private final ExecutorService executor;
   private final Semaphore semaphore;
@@ -144,12 +146,18 @@ public class DownloadManager {
         if (!restored) {
           validateArchive(verifiedPath, task.getFilename(), task.getExpectedSha256());
         }
-        // 与 cancel 共用锁：取消成功就不发布，发布成功就保持 DONE。
-        synchronized (task) {
-          checkCancelled(task);
-          Files.move(verifiedPath, targetPath, StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING);
-          task.setState(DownloadTask.State.DONE);
+        // Windows 不能可靠地同时替换同一目标；只串行发布，下载和校验仍然并行。
+        PUBLICATION.lockInterruptibly();
+        try {
+          // 与 cancel 共用锁：取消成功就不发布，发布成功就保持 DONE。
+          synchronized (task) {
+            checkCancelled(task);
+            Files.move(verifiedPath, targetPath, StandardCopyOption.ATOMIC_MOVE,
+              StandardCopyOption.REPLACE_EXISTING);
+            task.setState(DownloadTask.State.DONE);
+          }
+        } finally {
+          PUBLICATION.unlock();
         }
         LOGGER.info("Downloaded {} → {}", task.getFilename(), targetPath.toAbsolutePath());
         task.notifyProgress();
