@@ -3,9 +3,10 @@ package org.openst.downloader.client.download;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,9 +20,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import okhttp3.OkHttpClient;
+import okhttp3.tls.HandshakeCertificates;
+import okhttp3.tls.HeldCertificate;
 import org.openst.downloader.archive.MachineEntry;
 import org.openst.downloader.client.download.litematic.LitematicStorage;
 import org.openst.downloader.client.network.UrlBuilder;
+import org.openst.downloader.config.DefaultConfig;
+import org.openst.downloader.config.DownloaderConfig;
 
 public final class DownloadContractTest {
   private static final Gson GSON = new Gson();
@@ -39,7 +45,9 @@ public final class DownloadContractTest {
     downloadsOriginalBytesThroughRedirect();
     restoresStoredOriginal();
     rejectsPermanentResponsesWithoutRetry();
+    rejectsHttpsDowngradeWithoutRetry();
     retriesTransientServerFailure();
+    bodyDeadlineReleasesSlotAndPreservesOriginal();
     invalidDownloadsPreserveOriginal();
     cancellationPreservesOriginal();
     cancelsQueuedWorker();
@@ -187,6 +195,82 @@ public final class DownloadContractTest {
     }
   }
 
+  private static void rejectsHttpsDowngradeWithoutRetry() throws Exception {
+    Path root = Files.createTempDirectory("openst-download-tls-contract-");
+    Path directory = Files.createDirectory(root.resolve("downloads"));
+    Path original = directory.resolve("file.zip");
+    Files.write(original, ZIP);
+    var ca = new HeldCertificate.Builder().certificateAuthority(1).build();
+    var certificate = new HeldCertificate.Builder().commonName("127.0.0.1")
+      .addSubjectAlternativeName("127.0.0.1").signedBy(ca).build();
+    var serverTls = new HandshakeCertificates.Builder()
+      .heldCertificate(certificate, ca.certificate()).build();
+    var trust = new HandshakeCertificates.Builder()
+      .addTrustedCertificate(ca.certificate()).build();
+    var source = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    var handlers = Executors.newVirtualThreadPerTaskExecutor();
+    var sourceRequests = new AtomicInteger();
+    var targetRequests = new AtomicInteger();
+    source.setHttpsConfigurator(new HttpsConfigurator(serverTls.sslContext()));
+    source.setExecutor(handlers);
+    target.setExecutor(handlers);
+    target.createContext("/file.zip", exchange -> {
+      try (exchange) {
+        targetRequests.incrementAndGet();
+        exchange.sendResponseHeaders(200, ZIP.length);
+        exchange.getResponseBody().write(ZIP);
+      }
+    });
+    source.createContext("/file.zip", exchange -> {
+      try (exchange) {
+        sourceRequests.incrementAndGet();
+        exchange.getResponseHeaders().set("Location",
+          "http://127.0.0.1:" + target.getAddress().getPort() + "/file.zip");
+        exchange.sendResponseHeaders(302, -1);
+      }
+    });
+    DefaultConfig.init(DownloaderConfig.load(root.resolve("config.json")));
+    // 信任本地 CA，但保留真正的生产网络拦截器，避免只验证人工注入的异常。
+    var client = DefaultConfig.httpClientBuilder(3)
+      .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager()).build();
+    var manager = new DownloadManager(directory, client, 3);
+    source.start();
+    target.start();
+    var complete = new CompletableFuture<Boolean>();
+    try {
+      MachineEntry machine = GSON.fromJson("""
+        {"id":"downgrade","filename":"file.zip","folderPath":"","preview":"","sha256":"%s"}
+        """.formatted(digest(ZIP)), MachineEntry.class);
+      var task = new DownloadTask(machine,
+        "https://127.0.0.1:" + source.getAddress().getPort() + "/");
+      manager.startDownload(task,
+        () -> complete.complete(Thread.currentThread().isInterrupted()));
+      equal(false, complete.get(5, TimeUnit.SECONDS));
+      equal(DownloadTask.State.FAILED, task.getState());
+      equal(1, sourceRequests.get());
+      equal(0, targetRequests.get());
+      contains(task.getErrorMessage(), "Refusing HTTPS to HTTP redirect");
+      equalBytes(ZIP, Files.readAllBytes(original));
+      try (var files = Files.list(directory)) {
+        equal(List.of(original), files.toList());
+      }
+    } finally {
+      try {
+        manager.shutdown();
+        if (!complete.isDone()) complete.get(3, TimeUnit.SECONDS);
+      } finally {
+        source.stop(0);
+        target.stop(0);
+        handlers.close();
+        client.connectionPool().evictAll();
+        try (var paths = Files.walk(root)) {
+          for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+        }
+      }
+    }
+  }
+
   private static void retriesTransientServerFailure() throws Exception {
     try (Fixture fixture = new Fixture(1)) {
       AtomicInteger requests = new AtomicInteger();
@@ -207,6 +291,79 @@ public final class DownloadContractTest {
       equal(2, requests.get());
       equalBytes(ZIP, Files.readAllBytes(fixture.directory.resolve("file.zip")));
       fixture.onlyFiles("file.zip");
+    }
+  }
+
+  private static void bodyDeadlineReleasesSlotAndPreservesOriginal() throws Exception {
+    for (String mode : new String[] {"headers", "partial", "drip"}) {
+      try (Fixture fixture = new Fixture(1, null, 1)) {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        var fragments = Executors.newSingleThreadScheduledExecutor();
+        fixture.server.createContext("/stalled.zip", exchange -> {
+          requests.incrementAndGet();
+          exchange.sendResponseHeaders(200, 0);
+          var body = exchange.getResponseBody();
+          java.util.concurrent.ScheduledFuture<?> drip = null;
+          try {
+            if (!mode.equals("headers")) {
+              body.write(ZIP, 0, 4);
+              body.flush();
+            }
+            if (mode.equals("drip")) {
+              drip = fragments.scheduleAtFixedRate(() -> {
+                try {
+                  body.write(0);
+                  body.flush();
+                } catch (IOException closed) {
+                  // 截止时间会关闭真实连接，服务器仍由测试统一释放。
+                }
+              }, 100, 100, TimeUnit.MILLISECONDS);
+            }
+            started.countDown();
+            release.await();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          } finally {
+            if (drip != null) drip.cancel(false);
+            exchange.close();
+          }
+        });
+        fixture.serve("/next.zip", ZIP);
+        Files.write(fixture.directory.resolve("stalled.zip"), ZIP);
+        DownloadTask stalled = fixture.task("deadline-" + mode, "stalled.zip", "", digest(ZIP));
+        DownloadTask next = fixture.task("next-" + mode, "next.zip", "", digest(ZIP));
+        CompletableFuture<Boolean> failed = fixture.start(stalled);
+        CompletableFuture<Boolean> completed = null;
+        try {
+          await(started);
+          completed = fixture.start(next);
+          // 服务器不释放正文：无总截止时间或每个片段重置截止时间都会卡住此处。
+          equal(false, failed.get(8, TimeUnit.SECONDS));
+          equal(DownloadTask.State.FAILED, stalled.getState());
+          equal(3, requests.get());
+          if (!mode.equals("headers") && stalled.getDownloadedBytes() == 0) {
+            throw new AssertionError("Deadline case did not read the partial response: " + mode);
+          }
+          equalBytes(ZIP, Files.readAllBytes(fixture.directory.resolve("stalled.zip")));
+          equal(false, completed.get(3, TimeUnit.SECONDS));
+          equal(DownloadTask.State.DONE, next.getState());
+          equalBytes(ZIP, Files.readAllBytes(fixture.directory.resolve("next.zip")));
+          fixture.onlyFiles("next.zip", "stalled.zip");
+        } finally {
+          release.countDown();
+          fragments.shutdownNow();
+          if (!failed.isDone()) {
+            stalled.cancel();
+            failed.get(3, TimeUnit.SECONDS);
+          }
+          if (completed != null && !completed.isDone()) {
+            next.cancel();
+            completed.get(3, TimeUnit.SECONDS);
+          }
+        }
+      }
     }
   }
 
@@ -271,6 +428,13 @@ public final class DownloadContractTest {
         fixture.download(task);
         equal(DownloadTask.State.CANCELLED, task.getState());
         equalBytes(ZIP, Files.readAllBytes(fixture.directory.resolve("file.litematic")));
+        fixture.onlyFiles("file.litematic");
+        fixture.server.removeContext("/file.litematic");
+        fixture.serve("/file.litematic", GZIP);
+        DownloadTask replacement = fixture.task("retry-cancel", "file.litematic", "", digest(GZIP));
+        fixture.download(replacement);
+        equal(DownloadTask.State.DONE, replacement.getState());
+        equalBytes(GZIP, Files.readAllBytes(fixture.directory.resolve("file.litematic")));
         fixture.onlyFiles("file.litematic");
       }
     }
@@ -365,6 +529,7 @@ public final class DownloadContractTest {
     final Path directory = Files.createTempDirectory("openst-download-contract-");
     final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     final java.util.concurrent.ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
+    final OkHttpClient client = new OkHttpClient();
     final DownloadManager manager;
     final AtomicInteger callbacks = new AtomicInteger();
     int submitted;
@@ -374,10 +539,13 @@ public final class DownloadContractTest {
     }
 
     Fixture(int concurrent, Path cache) throws IOException {
+      this(concurrent, cache, 3);
+    }
+
+    Fixture(int concurrent, Path cache, int timeoutSeconds) throws IOException {
       server.setExecutor(handlers);
       server.start();
-      manager = new DownloadManager(directory,
-        HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build(), 3,
+      manager = new DownloadManager(directory, client, timeoutSeconds,
         cache == null ? directory.resolve(".tools") : cache, concurrent);
     }
 
@@ -440,6 +608,8 @@ public final class DownloadContractTest {
       manager.shutdown();
       server.stop(0);
       handlers.shutdownNow();
+      client.dispatcher().executorService().shutdownNow();
+      client.connectionPool().evictAll();
       try (var paths = Files.walk(directory)) {
         for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
           Files.delete(path);

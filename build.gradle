@@ -34,6 +34,15 @@ dependencies {
 
   modCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
 
+  for (String dependency : [
+      "com.squareup.okhttp3:okhttp-jvm:${project.okhttp_version}",
+      "com.squareup.okio:okio-jvm:${project.okio_version}",
+      "org.jetbrains.kotlin:kotlin-stdlib:${project.kotlin_version}",
+      "org.jetbrains:annotations:${project.annotations_version}"]) {
+    implementation dependency
+    include dependency
+  }
+
   for (String artifact : ['commonmark', 'commonmark-ext-gfm-tables',
       'commonmark-ext-gfm-strikethrough', 'commonmark-ext-task-list-items']) {
     implementation "org.commonmark:${artifact}:${project.commonmark_version}"
@@ -47,6 +56,10 @@ sourceSets {
     compileClasspath += sourceSets.client.compileClasspath
     runtimeClasspath += output + compileClasspath + sourceSets.client.runtimeClasspath
   }
+}
+
+dependencies {
+  contractTestImplementation "com.squareup.okhttp3:okhttp-tls:${project.okhttp_version}"
 }
 
 checkstyle {
@@ -83,6 +96,12 @@ tasks.register('configContractTest', JavaExec) {
   dependsOn tasks.named('contractTestClasses')
   classpath = sourceSets.contractTest.runtimeClasspath
   mainClass = 'org.openst.downloader.config.ConfigContractTest'
+}
+
+tasks.register('networkContractTest', JavaExec) {
+  dependsOn tasks.named('contractTestClasses')
+  classpath = sourceSets.contractTest.runtimeClasspath
+  mainClass = 'org.openst.downloader.network.NetworkContractTest'
 }
 
 def litematicNativeCache = layout.buildDirectory.dir('cache/litematic-native')

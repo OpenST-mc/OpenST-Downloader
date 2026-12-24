@@ -2,23 +2,22 @@ package org.openst.downloader.client.download;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import net.fabricmc.loader.api.FabricLoader;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.client.download.litematic.LitematicStorage;
+import org.openst.downloader.network.HttpRequests;
+import org.openst.downloader.network.HttpsDowngradeException;
 import org.openst.downloader.util.Sha256Util;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,7 +25,7 @@ import org.slf4j.LoggerFactory;
 public class DownloadManager {
   private static final Logger LOGGER = LoggerFactory.getLogger(DownloadManager.class);
   private static final int MAX_ATTEMPTS = 3;
-  private final HttpClient httpClient;
+  private final OkHttpClient httpClient;
   private final ExecutorService executor;
   private final Semaphore semaphore;
   private final Path schematicsDir;
@@ -41,11 +40,11 @@ public class DownloadManager {
       DefaultConfig.maxConcurrentDownloads());
   }
 
-  DownloadManager(Path schematicsDir, HttpClient httpClient, int requestTimeoutSeconds) {
+  DownloadManager(Path schematicsDir, OkHttpClient httpClient, int requestTimeoutSeconds) {
     this(schematicsDir, httpClient, requestTimeoutSeconds, schematicsDir.resolve(".tools"), 3);
   }
 
-  DownloadManager(Path schematicsDir, HttpClient httpClient, int requestTimeoutSeconds,
+  DownloadManager(Path schematicsDir, OkHttpClient httpClient, int requestTimeoutSeconds,
       Path cacheDirectory, int concurrentDownloads) {
     this.schematicsDir = schematicsDir;
     this.httpClient = httpClient;
@@ -172,71 +171,77 @@ public class DownloadManager {
   private void downloadBytes(DownloadTask task, Path downloadedPath)
       throws IOException, InterruptedException {
     checkCancelled(task);
-    HttpRequest request = HttpRequest.newBuilder()
-      .uri(URI.create(task.getDownloadUrl()))
-      .GET()
-      .header("User-Agent", "OpenST-Downloader")
-      .timeout(Duration.ofSeconds(requestTimeoutSeconds))
-      .build();
-    HttpResponse<InputStream> response;
+    Request request = new Request.Builder().url(task.getDownloadUrl()).get()
+      .header("User-Agent", "OpenST-Downloader").build();
     try {
-      response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+      // 总截止时间覆盖响应头及完整正文；阻塞读取由 helper 取消实际 Call。
+      HttpRequests.execute(httpClient, request, requestTimeoutSeconds, task::isCancelled, response -> {
+        try {
+          checkCancelled(task);
+          int status = response.code();
+          if (status != 200) {
+            String message = status == 429
+              ? "HTTP 429: archive source blocked or rate-limited the request; check source access"
+              : "HTTP " + status + ": archive source rejected the request; check the archive URL";
+            if (status >= 500 && status <= 599) {
+              throw new TransientDownloadException(message, null);
+            }
+            throw new IOException(message);
+          }
+          long contentLength = response.body().contentLength();
+          boolean limited = isLitematic(task.getFilename());
+          checkSizeLimit(limited, contentLength);
+          task.setTotalBytes(contentLength);
+          long downloaded = 0;
+          byte[] buffer = new byte[8192];
+          InputStream in = response.body().byteStream();
+          try (var out = Files.newOutputStream(downloadedPath)) {
+            while (true) {
+              checkCancelled(task);
+              int read;
+              try {
+                read = in.read(buffer);
+              } catch (IOException error) {
+                checkCancelled(task);
+                throw new TransientDownloadException("Archive transfer interrupted; check network"
+                  + " or proxy settings", error);
+              }
+              if (read == -1) break;
+              checkCancelled(task);
+              downloaded += read;
+              checkSizeLimit(limited, downloaded);
+              out.write(buffer, 0, read);
+              task.setDownloadedBytes(downloaded);
+              task.notifyProgress();
+            }
+          }
+          checkCancelled(task);
+          if (contentLength >= 0 && downloaded != contentLength) {
+            throw new TransientDownloadException("Incomplete archive transfer: expected "
+              + contentLength + ", got " + downloaded, null);
+          }
+          return null;
+        } catch (TransientDownloadException error) {
+          throw error;
+        } catch (IOException error) {
+          // HTTP 拒绝、格式大小和本地写入失败不是网络故障，不能自动重试。
+          throw new PermanentDownloadException(error);
+        }
+      });
+    } catch (PermanentDownloadException | HttpsDowngradeException error) {
+      // 降级拒绝来自网络拦截器，不能作为链路抖动重试或丢失明确的安全原因。
+      throw error;
     } catch (IOException error) {
       checkCancelled(task);
-      if (interruptedCause(error)) {
-        throw new InterruptedException("Download interrupted");
-      }
-      throw new TransientDownloadException("Cannot reach archive source; check the URL, network"
+      if (error instanceof TransientDownloadException) throw error;
+      throw new TransientDownloadException("Cannot complete archive transfer; check the URL, network"
         + " or proxy settings", error);
     }
-    try (InputStream in = response.body()) {
-      checkCancelled(task);
-      int status = response.statusCode();
-      if (status != 200) {
-        String message = status == 429
-          ? "HTTP 429: archive source blocked or rate-limited the request; check source access"
-          : "HTTP " + status + ": archive source rejected the request; check the archive URL";
-        if (status >= 500 && status <= 599) {
-          throw new TransientDownloadException(message, null);
-        }
-        throw new IOException(message);
-      }
-      long contentLength = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-      boolean limited = isLitematic(task.getFilename());
-      checkSizeLimit(limited, contentLength);
-      task.setTotalBytes(contentLength);
-      long downloaded = 0;
-      byte[] buffer = new byte[8192];
-      try (var out = Files.newOutputStream(downloadedPath)) {
-        while (true) {
-          checkCancelled(task);
-          int read;
-          try {
-            read = in.read(buffer);
-          } catch (IOException error) {
-            checkCancelled(task);
-            if (interruptedCause(error)) {
-              throw new InterruptedException("Download interrupted");
-            }
-            throw new TransientDownloadException("Archive transfer interrupted; check network"
-              + " or proxy settings", error);
-          }
-          if (read == -1) {
-            break;
-          }
-          checkCancelled(task);
-          downloaded += read;
-          checkSizeLimit(limited, downloaded);
-          out.write(buffer, 0, read);
-          task.setDownloadedBytes(downloaded);
-          task.notifyProgress();
-        }
-      }
-      checkCancelled(task);
-      if (contentLength >= 0 && downloaded != contentLength) {
-        throw new TransientDownloadException("Incomplete archive transfer: expected "
-          + contentLength + ", got " + downloaded, null);
-      }
+  }
+
+  private static final class PermanentDownloadException extends IOException {
+    PermanentDownloadException(IOException cause) {
+      super(cause.getMessage(), cause);
     }
   }
 

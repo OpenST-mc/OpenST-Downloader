@@ -4,29 +4,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
-import java.time.Duration;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipFile;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import org.openst.downloader.network.HttpRequests;
 
 final class PrecompTool {
   static final String RELEASE_URL =
@@ -34,11 +29,13 @@ final class PrecompTool {
   static final String ARCHIVE_HASH =
     "fcd308310135cdc1ae25b45288bcc5201f9cabf5a9e707cfb33b0f99c548de0b";
   private static final Semaphore INSTALLER = new Semaphore(1, true);
-  private final HttpClient client;
+  private final OkHttpClient client;
   private final Path cache;
 
-  PrecompTool(HttpClient client, Path cache) {
-    this.client = java.util.Objects.requireNonNull(client);
+  PrecompTool(OkHttpClient client, Path cache) {
+    // 固定发布源的每一跳均自行校验，不能继承调用方的自动重定向策略。
+    this.client = java.util.Objects.requireNonNull(client).newBuilder()
+      .followRedirects(false).followSslRedirects(false).build();
     this.cache = cache.toAbsolutePath().normalize();
   }
 
@@ -147,102 +144,51 @@ final class PrecompTool {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
     for (int redirects = 0; redirects < 6; redirects++) {
       LitematicStorage.checkCancelled(cancelled);
-      var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).GET().build();
-      var body = new java.util.concurrent.atomic.AtomicReference<LimitedFileSubscriber>();
-      var aborted = new java.util.concurrent.atomic.AtomicBoolean();
-      var future = client.sendAsync(request, info -> {
-        var subscriber = new LimitedFileSubscriber(destination);
-        body.set(subscriber);
-        if (aborted.get()) subscriber.abort();
-        return subscriber;
-      });
-      HttpResponse<Path> response;
-      try {
-        while (true) {
-          LitematicStorage.checkCancelled(cancelled);
-          if (System.nanoTime() >= deadline) throw new IOException("Precomp download timed out");
-          try {
-            response = future.get(100, TimeUnit.MILLISECONDS);
-            break;
-          } catch (TimeoutException pending) {
-            // 有界等待使取消不依赖网络是否仍在返回数据。
+      long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+      if (remaining <= 0) throw new IOException("Precomp download timed out");
+      int seconds = (int) ((remaining + 999) / 1000);
+      var request = new Request.Builder().url(uri.toString()).get().build();
+      // 整体剩余预算只能缩短客户端截止时间，不能延长用户设置的较短超时。
+      long configured = client.callTimeoutMillis();
+      long callBudget = configured > 0 ? Math.min(configured, remaining) : remaining;
+      var bounded = callBudget == configured ? client
+        : client.newBuilder().callTimeout(callBudget, TimeUnit.MILLISECONDS).build();
+      URI current = uri;
+      URI next = HttpRequests.execute(bounded, request, seconds, cancelled, response -> {
+        if (response.code() == 200) {
+          long length = response.body().contentLength();
+          if (length > LitematicStorage.MAX_FILE_BYTES) {
+            throw new IOException("Precomp download exceeds size limit");
           }
+          try (var output = Files.newOutputStream(destination)) {
+            LitematicStorage.copy(response.body().byteStream(), output,
+              LitematicStorage.MAX_FILE_BYTES, cancelled);
+          }
+          return null;
         }
-      } catch (ExecutionException failed) {
-        throw new IOException("Precomp download failed", failed.getCause());
-      } finally {
-        if (!future.isDone()) {
-          aborted.set(true);
-          future.cancel(true);
-          LimitedFileSubscriber subscriber = body.get();
-          if (subscriber != null) subscriber.abort();
+        if (response.code() >= 300 && response.code() <= 399) {
+          String location = response.header("Location");
+          if (location == null) throw new IOException("Precomp redirect has no Location");
+          URI target;
+          try {
+            target = current.resolve(location);
+          } catch (IllegalArgumentException malformed) {
+            throw new IOException("Unexpected Precomp release redirect", malformed);
+          }
+          if (!"https".equalsIgnoreCase(target.getScheme()) || target.getUserInfo() != null
+              || target.getHost() == null || target.getPort() != -1 && target.getPort() != 443
+              || !Set.of("github.com", "release-assets.githubusercontent.com",
+                "objects.githubusercontent.com").contains(target.getHost())) {
+            throw new IOException("Unexpected Precomp release redirect");
+          }
+          return target;
         }
-      }
-      if (response.statusCode() == 200) return;
-      if (response.statusCode() >= 300 && response.statusCode() <= 399) {
-        URI next = uri.resolve(response.headers().firstValue("location")
-          .orElseThrow(() -> new IOException("Precomp redirect has no Location")));
-        if (!"https".equalsIgnoreCase(next.getScheme()) || next.getUserInfo() != null
-            || !Set.of("github.com", "release-assets.githubusercontent.com",
-              "objects.githubusercontent.com").contains(next.getHost())) {
-          throw new IOException("Unexpected Precomp release redirect");
-        }
-        uri = next;
-      } else {
-        throw new IOException("Precomp download HTTP " + response.statusCode());
-      }
+        throw new IOException("Precomp download HTTP " + response.code());
+      });
+      if (next == null) return;
+      uri = next;
     }
     throw new IOException("Too many Precomp release redirects");
-  }
-
-  // HTTP 正文直接流入临时文件；超限时取消订阅，不积累整个发布包。
-  private static final class LimitedFileSubscriber implements HttpResponse.BodySubscriber<Path> {
-    private final HttpResponse.BodySubscriber<Path> delegate;
-    private Flow.Subscription subscription;
-    private long size;
-    private boolean failed;
-
-    LimitedFileSubscriber(Path target) {
-      delegate = HttpResponse.BodySubscribers.ofFile(target,
-        java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
-    }
-
-    @Override public CompletionStage<Path> getBody() { return delegate.getBody(); }
-    @Override public synchronized void onSubscribe(Flow.Subscription value) {
-      subscription = value;
-      if (failed) value.cancel();
-      else delegate.onSubscribe(value);
-    }
-    @Override public synchronized void onNext(List<ByteBuffer> buffers) {
-      if (failed) return;
-      for (ByteBuffer buffer : buffers) size += buffer.remaining();
-      if (size > LitematicStorage.MAX_FILE_BYTES) {
-        failed = true;
-        subscription.cancel();
-        delegate.onError(new IOException("Precomp download exceeds size limit"));
-      } else {
-        delegate.onNext(buffers);
-      }
-    }
-    @Override public synchronized void onError(Throwable error) {
-      if (!failed) {
-        failed = true;
-        delegate.onError(error);
-      }
-    }
-    @Override public synchronized void onComplete() {
-      if (!failed) {
-        failed = true;
-        delegate.onComplete();
-      }
-    }
-    synchronized void abort() {
-      if (!failed) {
-        failed = true;
-        if (subscription != null) subscription.cancel();
-        delegate.onError(new IOException("Precomp download cancelled or timed out"));
-      }
-    }
   }
 
   private static final class NativeLog {

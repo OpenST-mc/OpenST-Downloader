@@ -2,7 +2,6 @@ package org.openst.downloader.client.download.litematic;
 
 import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +10,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HexFormat;
+import okhttp3.OkHttpClient;
 
 public final class LitematicStorageContractTest {
   public static void main(String[] args) throws Exception {
@@ -27,15 +27,11 @@ public final class LitematicStorageContractTest {
       equal(json.get("storedSha256").getAsString(), hash(stored));
     }
     Path root = Files.createTempDirectory("openst-storage-contract-");
-    try (var client = HttpClient.newBuilder().proxy(new java.net.ProxySelector() {
-      @Override public java.util.List<java.net.Proxy> select(java.net.URI uri) {
-        throw new AssertionError("Contract tests must not access the network: " + uri);
-      }
-      @Override public void connectFailed(java.net.URI uri, java.net.SocketAddress address,
-          IOException error) {
-        throw new AssertionError("Contract tests must not access the network", error);
-      }
-    }).build()) {
+    var client = new OkHttpClient.Builder().addInterceptor(chain -> {
+      throw new AssertionError("Contract tests must not access the network: "
+        + chain.request().url());
+    }).build();
+    try {
       Path cache = Path.of(System.getProperty("openst.test.nativeCache"));
       var platform = PrecompTool.platform(System.getProperty("os.name"),
         System.getProperty("os.arch"));
@@ -152,6 +148,8 @@ public final class LitematicStorageContractTest {
         check(expected.getMessage().contains("x64"), "Unclear unsupported platform error");
       }
     } finally {
+      client.dispatcher().executorService().shutdownNow();
+      client.connectionPool().evictAll();
       try (var files = Files.walk(root)) {
         for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
       }

@@ -1,30 +1,21 @@
 package org.openst.downloader.client.download.litematic;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.net.Authenticator;
-import java.net.CookieHandler;
 import java.net.InetSocketAddress;
-import java.net.ProxySelector;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Comparator;
 import java.util.HexFormat;
-import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLParameters;
+import okhttp3.OkHttpClient;
 
 public final class PrecompInstallContractTest {
   public static void main(String[] args) throws Exception {
@@ -34,8 +25,10 @@ public final class PrecompInstallContractTest {
     Path repacked = root.resolve("repacked.zip");
     repackExecutable(prepared, repacked);
     var response = new AtomicReference<>("valid");
-    var bodyStarted = new CountDownLatch(1);
-    var releaseBody = new CountDownLatch(1);
+    var bodyStarted = new AtomicReference<>(new CountDownLatch(1));
+    var releaseBody = new AtomicReference<>(new CountDownLatch(1));
+    var redirectTarget = new AtomicReference<String>();
+    var fragments = new AtomicInteger();
     var executor = Executors.newVirtualThreadPerTaskExecutor();
     var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.setExecutor(executor);
@@ -54,13 +47,24 @@ public final class PrecompInstallContractTest {
             exchange.getResponseBody().write(new byte[] {1, 2, 3});
           }
           case "missing" -> exchange.sendResponseHeaders(404, -1);
-          case "stall" -> {
-            exchange.sendResponseHeaders(200, 0);
-            exchange.getResponseBody().write(1);
-            exchange.getResponseBody().flush();
-            bodyStarted.countDown();
+          case "redirect", "redirect-twice", "redirect-trickle" -> {
+            exchange.getResponseHeaders().set("Location",
+              response.get().equals("redirect-twice") || response.get().equals("redirect-trickle")
+                ? "https://release-assets.githubusercontent.com/pinned-precomp.zip"
+                : redirectTarget.get());
+            exchange.sendResponseHeaders(302, -1);
+          }
+          case "trickle" -> trickle(exchange, bodyStarted.get(), releaseBody.get(), fragments);
+          case "stall", "stall-headers" -> {
+            CountDownLatch release = releaseBody.get();
+            if (response.get().equals("stall")) {
+              exchange.sendResponseHeaders(200, 0);
+              exchange.getResponseBody().write(1);
+              exchange.getResponseBody().flush();
+            }
+            bodyStarted.get().countDown();
             try {
-              releaseBody.await();
+              release.await();
             } catch (InterruptedException interrupted) {
               Thread.currentThread().interrupt();
             }
@@ -69,9 +73,25 @@ public final class PrecompInstallContractTest {
         }
       }
     });
+    server.createContext("/asset", exchange -> {
+      try (exchange) {
+        if (response.get().equals("redirect-trickle")) {
+          trickle(exchange, bodyStarted.get(), releaseBody.get(), fragments);
+        } else if (response.get().equals("redirect-twice")) {
+          exchange.getResponseHeaders().set("Location", redirectTarget.get());
+          exchange.sendResponseHeaders(302, -1);
+        } else {
+          exchange.sendResponseHeaders(200, Files.size(prepared));
+          try (var input = Files.newInputStream(prepared)) {
+            input.transferTo(exchange.getResponseBody());
+          }
+        }
+      }
+    });
     server.start();
     URI local = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/release");
-    try (var client = new LocalReleaseClient(local)) {
+    var client = localReleaseClient(local);
+    try {
       Path validCache = root.resolve("valid");
       Path executable = new PrecompTool(client, validCache).install(() -> false);
       var platform = PrecompTool.platform(System.getProperty("os.name"),
@@ -95,16 +115,115 @@ public final class PrecompInstallContractTest {
           assertNoTemporaryFiles(cache);
         }
       }
-      // 正文停顿时仍能取消；不能只依赖收到响应头之前的 HTTP 超时。
-      response.set("stall");
-      Path cancelledCache = root.resolve("cancelled");
+      response.set("redirect");
+      redirectTarget.set("https://release-assets.githubusercontent.com/pinned-precomp.zip");
+      Path redirected = new PrecompTool(client, root.resolve("redirected")).install(() -> false);
+      equal(platform.hash(), HexFormat.of().formatHex(
+        LitematicStorage.digest(redirected, () -> false)));
+      for (String location : new String[] {
+          "http://github.com/precomp.zip", "https://github.com.evil.invalid/precomp.zip",
+          "https://user@github.com/precomp.zip", "https://127.0.0.1/precomp.zip",
+          "https://github.com:444/precomp.zip", "https:///precomp.zip"}) {
+        redirectTarget.set(location);
+        for (String chain : new String[] {"redirect", "redirect-twice"}) {
+          response.set(chain);
+          Path cache = root.resolve("redirect-rejected");
+          try {
+            new PrecompTool(client, cache).install(() -> false);
+            throw new AssertionError("Unsafe release redirect was followed: " + location);
+          } catch (IOException expected) {
+            if (Files.exists(cache.resolve("precomp-0.4.7").resolve(platform.name()))) {
+              throw new AssertionError("Unsafe redirect published executable");
+            }
+            assertNoTemporaryFiles(cache);
+          }
+        }
+      }
+      preservesShortClientDeadline(client, root, platform, response, bodyStarted, releaseBody,
+        fragments);
+      // 等待响应头和正文停顿都必须响应布尔取消，不依赖线程中断或新字节。
+      for (String stall : new String[] {"stall-headers", "stall"}) {
+        response.set(stall);
+        bodyStarted.set(new CountDownLatch(1));
+        releaseBody.set(new CountDownLatch(1));
+        Path cancelledCache = root.resolve(stall);
+        var cancelled = new AtomicBoolean();
+        var outcome = new AtomicReference<Throwable>();
+        var stopped = new CountDownLatch(1);
+        Thread worker = Thread.ofVirtual().start(() -> {
+          try {
+            new PrecompTool(client, cancelledCache).install(cancelled::get);
+            outcome.set(new AssertionError("Stalled download ignored cancellation"));
+          } catch (Throwable error) {
+            outcome.set(error);
+          } finally {
+            stopped.countDown();
+          }
+        });
+        try {
+          if (!bodyStarted.get().await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Local release body did not start");
+          }
+          cancelled.set(true);
+          if (!stopped.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Stalled response prevented cancellation");
+          }
+          if (!(outcome.get() instanceof InterruptedException)) {
+            throw new AssertionError("Wrong cancellation outcome", outcome.get());
+          }
+          assertNoTemporaryFiles(cancelledCache);
+        } finally {
+          releaseBody.get().countDown();
+          worker.interrupt();
+          worker.join(5000);
+        }
+      }
+    } finally {
+      releaseBody.get().countDown();
+      client.dispatcher().executorService().shutdownNow();
+      client.connectionPool().evictAll();
+      server.stop(0);
+      executor.close();
+      try (var files = Files.walk(root)) {
+        for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+      }
+    }
+  }
+
+  private static void trickle(HttpExchange exchange, CountDownLatch started,
+      CountDownLatch release, AtomicInteger fragments) throws IOException {
+    exchange.sendResponseHeaders(200, 0);
+    try {
+      do {
+        exchange.getResponseBody().write(1);
+        exchange.getResponseBody().flush();
+        fragments.incrementAndGet();
+        started.countDown();
+      } while (!release.await(100, TimeUnit.MILLISECONDS));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static void preservesShortClientDeadline(OkHttpClient client, Path root,
+      PrecompTool.Platform platform, AtomicReference<String> response,
+      AtomicReference<CountDownLatch> bodyStarted, AtomicReference<CountDownLatch> releaseBody,
+      AtomicInteger fragments) throws Exception {
+    var shortClient = client.newBuilder().callTimeout(1, TimeUnit.SECONDS)
+      .readTimeout(5, TimeUnit.SECONDS).build();
+    for (String mode : new String[] {"trickle", "redirect-trickle"}) {
+      response.set(mode);
+      bodyStarted.set(new CountDownLatch(1));
+      releaseBody.set(new CountDownLatch(1));
+      fragments.set(0);
+      Path cache = root.resolve(mode);
       var cancelled = new AtomicBoolean();
       var outcome = new AtomicReference<Throwable>();
       var stopped = new CountDownLatch(1);
       Thread worker = Thread.ofVirtual().start(() -> {
         try {
-          new PrecompTool(client, cancelledCache).install(cancelled::get);
-          outcome.set(new AssertionError("Stalled download ignored cancellation"));
+          new PrecompTool(shortClient, cache).install(cancelled::get);
+          outcome.set(new AssertionError("Trickling release was installed"));
         } catch (Throwable error) {
           outcome.set(error);
         } finally {
@@ -112,28 +231,30 @@ public final class PrecompInstallContractTest {
         }
       });
       try {
-        if (!bodyStarted.await(5, TimeUnit.SECONDS)) {
-          throw new AssertionError("Local release body did not start");
+        if (!bodyStarted.get().await(3, TimeUnit.SECONDS)) {
+          throw new AssertionError("Trickling release body did not start");
         }
-        cancelled.set(true);
-        if (!stopped.await(5, TimeUnit.SECONDS)) {
-          throw new AssertionError("Stalled response prevented cancellation");
+        // 正文每 100ms 前进，只有保留客户端总截止时间才能在读超时前终止。
+        if (!stopped.await(3, TimeUnit.SECONDS)) {
+          throw new AssertionError("Precomp installation extended the one-second client deadline");
         }
-        if (!(outcome.get() instanceof InterruptedException)) {
-          throw new AssertionError("Wrong cancellation outcome", outcome.get());
+        if (!(outcome.get() instanceof IOException)) {
+          throw new AssertionError("Wrong deadline outcome", outcome.get());
         }
-        assertNoTemporaryFiles(cancelledCache);
+        if (fragments.get() < 3) {
+          throw new AssertionError("Deadline case did not exercise a continuously active body");
+        }
+        if (Files.exists(cache.resolve("precomp-0.4.7").resolve(platform.name()))
+            || Files.exists(cache.resolve("precomp-0.4.7/precomp.zip"))) {
+          throw new AssertionError("Timed-out installation published an executable or archive");
+        }
+        assertNoTemporaryFiles(cache);
       } finally {
-        releaseBody.countDown();
+        cancelled.set(true);
+        releaseBody.get().countDown();
         worker.interrupt();
         worker.join(5000);
-      }
-    } finally {
-      releaseBody.countDown();
-      server.stop(0);
-      executor.close();
-      try (var files = Files.walk(root)) {
-        for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+        if (worker.isAlive()) throw new AssertionError("Deadline worker did not stop");
       }
     }
   }
@@ -163,39 +284,21 @@ public final class PrecompInstallContractTest {
     if (!expected.equals(actual)) throw new AssertionError(expected + " != " + actual);
   }
 
-  // 仅替换外部发布服务地址；正文订阅、缓存校验及文件安装均运行真实代码。
-  private static final class LocalReleaseClient extends HttpClient {
-    private final HttpClient delegate = HttpClient.newHttpClient();
-    private final URI local;
-
-    LocalReleaseClient(URI local) { this.local = local; }
-    @Override public Optional<CookieHandler> cookieHandler() { return delegate.cookieHandler(); }
-    @Override public Optional<Duration> connectTimeout() { return delegate.connectTimeout(); }
-    @Override public Redirect followRedirects() { return delegate.followRedirects(); }
-    @Override public Optional<ProxySelector> proxy() { return delegate.proxy(); }
-    @Override public SSLContext sslContext() { return delegate.sslContext(); }
-    @Override public SSLParameters sslParameters() { return delegate.sslParameters(); }
-    @Override public Optional<Authenticator> authenticator() { return delegate.authenticator(); }
-    @Override public Version version() { return delegate.version(); }
-    @Override public Optional<Executor> executor() { return delegate.executor(); }
-    @Override public void close() { delegate.close(); }
-    @Override public <T> HttpResponse<T> send(HttpRequest request,
-        HttpResponse.BodyHandler<T> handler) throws IOException, InterruptedException {
-      return delegate.send(localRequest(request), handler);
-    }
-    @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
-        HttpResponse.BodyHandler<T> handler) {
-      return delegate.sendAsync(localRequest(request), handler);
-    }
-    @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
-        HttpResponse.BodyHandler<T> handler, HttpResponse.PushPromiseHandler<T> push) {
-      return delegate.sendAsync(localRequest(request), handler, push);
-    }
-    private HttpRequest localRequest(HttpRequest request) {
-      if (!request.uri().toString().equals(PrecompTool.RELEASE_URL)) {
-        throw new AssertionError("Unexpected external request " + request.uri());
+  // 仅重写固定发布端点；OkHttp 的真实传输、正文关闭及安装校验不变。
+  private static OkHttpClient localReleaseClient(URI local) {
+    return new OkHttpClient.Builder().followRedirects(true).addInterceptor(chain -> {
+      var request = chain.request();
+      String original = request.url().toString();
+      URI destination;
+      if (original.equals(PrecompTool.RELEASE_URL)) {
+        destination = local;
+      } else if (original.equals(
+          "https://release-assets.githubusercontent.com/pinned-precomp.zip")) {
+        destination = local.resolve("/asset");
+      } else {
+        throw new AssertionError("Unexpected external request " + original);
       }
-      return HttpRequest.newBuilder(local).GET().timeout(Duration.ofSeconds(10)).build();
-    }
+      return chain.proceed(request.newBuilder().url(destination.toString()).build());
+    }).build();
   }
 }

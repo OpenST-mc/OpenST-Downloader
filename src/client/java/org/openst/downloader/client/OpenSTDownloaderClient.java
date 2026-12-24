@@ -1,10 +1,6 @@
 package org.openst.downloader.client;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 
@@ -20,6 +16,8 @@ import net.minecraft.network.chat.Component;
 
 import org.lwjgl.glfw.GLFW;
 
+import okhttp3.Request;
+import org.openst.downloader.network.HttpRequests;
 import org.openst.downloader.config.DefaultConfig;
 import org.openst.downloader.archive.DataManager;
 import org.openst.downloader.util.Sha256Util;
@@ -161,18 +159,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
   private void checkOnlineUpdate() {
     CompletableFuture.runAsync(() -> {
       try {
-        HttpClient client = DefaultConfig.httpClientBuilder(30).build();
-        HttpRequest req = HttpRequest.newBuilder()
-          .uri(URI.create(DefaultConfig.databaseUrl()))
-          .GET()
-          .header("User-Agent", "Mozilla/5.0 OpenST-Downloader")
-          .timeout(Duration.ofSeconds(30))
-          .build();
-        HttpResponse<String> resp = client.send(req,
-          HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() != 200) return;
-
-        String remoteDb = resp.body();
+        String remoteDb = fetchArchiveJson(DefaultConfig.databaseUrl());
         String remoteSha = Sha256Util.computeStringHash(remoteDb);
         String localSha = cacheManager.readStoredSha256();
 
@@ -203,19 +190,7 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
   private void applyOnlineUpdate(String remoteDb) {
     CompletableFuture.runAsync(() -> {
       try {
-        HttpClient client = DefaultConfig.httpClientBuilder(30).build();
-        HttpRequest req = HttpRequest.newBuilder()
-          .uri(URI.create(DefaultConfig.tagsUrl()))
-          .GET()
-          .header("User-Agent", "Mozilla/5.0 OpenST-Downloader")
-          .timeout(Duration.ofSeconds(30))
-          .build();
-        HttpResponse<String> resp = client.send(req,
-          HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() != 200) {
-          throw new RuntimeException("Failed to fetch tags: HTTP " + resp.statusCode());
-        }
-        String tagsJson = resp.body();
+        String tagsJson = fetchArchiveJson(DefaultConfig.tagsUrl());
         DataManager updated = cacheManager.saveCacheAtomically(remoteDb, tagsJson);
         Minecraft.getInstance().execute(() -> reloadData(updated));
       } catch (Exception e) {
@@ -226,6 +201,16 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
               .withStyle(ChatFormatting.RED), false));
       }
     });
+  }
+
+  private static String fetchArchiveJson(String url) throws IOException, InterruptedException {
+    Request request = new Request.Builder().url(url)
+      .header("User-Agent", "Mozilla/5.0 OpenST-Downloader").build();
+    return HttpRequests.execute(DefaultConfig.httpClientBuilder(30).build(), request, 30,
+      () -> false, response -> {
+        if (response.code() != 200) throw new IOException("Archive HTTP " + response.code());
+        return response.body().string();
+      });
   }
 
   private void reloadData(DataManager updated) {

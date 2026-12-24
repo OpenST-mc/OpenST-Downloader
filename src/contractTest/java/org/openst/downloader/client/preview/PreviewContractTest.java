@@ -18,6 +18,8 @@ import javax.imageio.ImageIO;
 import org.openst.downloader.archive.MachineEntry;
 import org.openst.downloader.archive.DataManager;
 import org.openst.downloader.client.network.UrlBuilder;
+import okhttp3.Dns;
+import okhttp3.OkHttpClient;
 
 public final class PreviewContractTest {
   public static void main(String[] args) throws Exception {
@@ -112,14 +114,15 @@ public final class PreviewContractTest {
     server.start();
     try {
       String base = "http://127.0.0.1:" + server.getAddress().getPort();
-      var client = java.net.http.HttpClient.newHttpClient();
+      var client = new OkHttpClient();
+      var policy = new ImageTargetPolicy(base + "/", Dns.SYSTEM);
       equal(true, java.util.Arrays.equals(content,
-        PreviewDownload.download(client, base + "/image")));
+        PreviewDownload.download(client, policy, base + "/image")));
       for (String path : List.of("/missing", "/large")) {
         try {
-          PreviewDownload.download(client, base + path);
+          PreviewDownload.download(client, policy, base + path);
           throw new AssertionError("Invalid image response accepted: " + path);
-        } catch (java.util.concurrent.ExecutionException expected) {
+        } catch (IOException expected) {
           Throwable cause = expected;
           while (cause.getCause() != null) cause = cause.getCause();
           String reason = path.equals("/missing") ? "HTTP 404" : "byte limit";

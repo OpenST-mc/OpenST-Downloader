@@ -4,7 +4,6 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,6 +16,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPInputStream;
+import okhttp3.OkHttpClient;
 
 public final class LitematicStorage {
   public static final long MAX_FILE_BYTES = 128L * 1024 * 1024;
@@ -24,7 +24,7 @@ public final class LitematicStorage {
   private static final Semaphore DECODER = new Semaphore(1, true);
   private final PrecompTool tool;
 
-  public LitematicStorage(HttpClient client, Path cacheDirectory) {
+  public LitematicStorage(OkHttpClient client, Path cacheDirectory) {
     tool = new PrecompTool(client, cacheDirectory);
   }
 
