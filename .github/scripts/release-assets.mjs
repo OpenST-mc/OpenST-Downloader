@@ -15,20 +15,13 @@ if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/.test(tag ?? '')
 }
 
 if (mode === 'stage') {
-  const { targets } = JSON.parse(readFileSync('gradle/minecraft-targets.json', 'utf8'));
-  const files = Object.keys(targets).map(mc => join('release-input',
-    `Artifacts-mc${mc}-linux-x64`, `openst_downloader-${version}+mc${mc}.jar`));
-  if (files.length === 0) throw new Error('No Minecraft targets to release');
-  // 先验证全部目标，再复制；缺失正式包时不能退回 sources、dev 或测试 mod。
-  for (const file of files) {
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size === 0) throw new Error(`Empty or non-file jar: ${file}`);
-  }
+  const file = join('release-input', 'UniversalJar', `openst_downloader-${version}.jar`);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size === 0) throw new Error(`Empty or non-file jar: ${file}`);
+  // 只发布通过全部正式运行门禁的同一通用包，不能退回单目标、源码或烟测包。
   mkdirSync('release-assets');
-  for (const file of files) {
-    copyFileSync(file, join('release-assets', basename(file)), constants.COPYFILE_EXCL);
-  }
-  console.log(`Prepared ${files.length} Minecraft jars for ${tag}`);
+  copyFileSync(file, join('release-assets', basename(file)), constants.COPYFILE_EXCL);
+  console.log(`Prepared the verified universal jar for ${tag}`);
 }
 
 if (process.env.GITHUB_OUTPUT) {

@@ -8,27 +8,20 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const script = fileURLToPath(new URL('./release-assets.mjs', import.meta.url));
-const targets = ['1.19', '1.21', '26.4.1'];
 
 function fixture(t, version = '1.2.3') {
   const root = mkdtempSync(join(tmpdir(), 'openst-release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, 'gradle'));
   writeFileSync(join(root, 'gradle.properties'), `mod_version=${version}\n`);
-  writeFileSync(join(root, 'gradle/minecraft-targets.json'), JSON.stringify({
-    targets: Object.fromEntries(targets.map(mc => [mc, {}]))
-  }));
-  const files = targets.map(mc => {
-    const directory = join(root, 'release-input', `Artifacts-mc${mc}-linux-x64`);
-    mkdirSync(directory, { recursive: true });
-    const name = `openst_downloader-${version}+mc${mc}.jar`;
-    writeFileSync(join(directory, name), Buffer.from(`verified binary for ${mc}`));
-    for (const suffix of ['sources', 'dev', 'client-smoke']) {
-      writeFileSync(join(directory, name.replace('.jar', `-${suffix}.jar`)), 'not installable');
-    }
-    return { name, path: join(directory, name) };
-  });
-  return { root, files };
+  const directory = join(root, 'release-input', 'UniversalJar');
+  mkdirSync(directory, { recursive: true });
+  const name = `openst_downloader-${version}.jar`;
+  const path = join(directory, name);
+  writeFileSync(path, Buffer.from('the complete verified universal artifact'));
+  for (const suffix of ['sources', 'dev', 'client-smoke', 'mc1.21']) {
+    writeFileSync(join(directory, name.replace('.jar', `-${suffix}.jar`)), 'not installable');
+  }
+  return { root, name, path };
 }
 
 function run(root, tag, mode = 'stage') {
@@ -39,31 +32,27 @@ function run(root, tag, mode = 'stage') {
   });
 }
 
-test('stages exactly one unchanged installable jar for every canonical target', t => {
-  const { root, files } = fixture(t);
+test('publishes only the unchanged universal artifact without variant or test jars', t => {
+  const { root, name, path } = fixture(t);
   const result = run(root, 'v1.2.3');
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readdirSync(join(root, 'release-assets')).sort(),
-    files.map(file => file.name).sort());
-  for (const file of files) {
-    assert.deepEqual(readFileSync(join(root, 'release-assets', file.name)),
-      readFileSync(file.path));
-  }
+  assert.deepEqual(readdirSync(join(root, 'release-assets')), [name]);
+  assert.deepEqual(readFileSync(join(root, 'release-assets', name)), readFileSync(path));
   assert.equal(readFileSync(join(root, 'outputs'), 'utf8'), 'prerelease=false\n');
 });
 
-test('refuses a missing target instead of substituting its sources or publishing a subset', t => {
-  const { root, files } = fixture(t);
-  rmSync(files[1].path);
+test('refuses a missing universal artifact instead of publishing a per-game substitute', t => {
+  const { root, path } = fixture(t);
+  rmSync(path);
   const result = run(root, 'v1.2.3');
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /1\.21/);
+  assert.match(result.stderr, /openst_downloader-1\.2\.3\.jar/);
   assert.equal(readdirSync(root).includes('release-assets'), false);
 });
 
-test('refuses an empty binary before staging any assets', t => {
-  const { root, files } = fixture(t);
-  writeFileSync(files.at(-1).path, '');
+test('refuses an empty universal artifact before staging any assets', t => {
+  const { root, path } = fixture(t);
+  writeFileSync(path, '');
   const result = run(root, 'v1.2.3');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Empty or non-file/);
@@ -84,11 +73,10 @@ test('rejects mismatched and unsafe release tags before building or copying file
   assert.equal(readdirSync(root).includes('outputs'), false);
 });
 
-test('marks prerelease tags without rewriting the mod version in artifact names', t => {
-  const { root, files } = fixture(t, '1.2.3-beta.1');
+test('marks prerelease tags without rewriting the universal artifact version', t => {
+  const { root, name } = fixture(t, '1.2.3-beta.1');
   const result = run(root, 'v1.2.3-beta.1');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(root, 'outputs'), 'utf8'), 'prerelease=true\n');
-  assert.deepEqual(readdirSync(join(root, 'release-assets')).sort(),
-    files.map(file => file.name).sort());
+  assert.deepEqual(readdirSync(join(root, 'release-assets')), [name]);
 });

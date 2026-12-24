@@ -12,26 +12,33 @@ jobs:
   matrix:
     name: read canonical Minecraft targets
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       compatibility: ${{ steps.targets.outputs.compatibility }}
       regression: ${{ steps.targets.outputs.regression }}
+      runtime: ${{ steps.targets.outputs.runtime }}
+      version: ${{ steps.targets.outputs.version }}
     steps:
-      - name: checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: test release asset selection and failure guards
-        run: node --test .github/scripts/release-assets.test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: test universal assembly and publication failure guards
+        run: |
+          python .github/scripts/test-universal-jar.py
+          python -m unittest discover -s gradle -p test_dependency_floors.py
+          node --test .github/scripts/release-assets.test.mjs
       - name: validate release tag before building
         if: startsWith(github.ref, 'refs/tags/v')
         run: node .github/scripts/release-assets.mjs check-tag
-      - name: generate matrices from gradle/minecraft-targets.json
+      - name: generate canonical build and dependency-boundary matrices
         id: targets
         run: node .github/scripts/minecraft-matrix.mjs
 
   compatibility:
-    name: Minecraft ${{ matrix.target.mc }} / Linux x64 / game Java ${{ matrix.target.java }}
+    name: Minecraft ${{ matrix.target.mc }} / minimum dependency build
     needs: matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -43,44 +50,31 @@ jobs:
     env:
       MC_VERSION: ${{ matrix.target.mc }}
     steps:
-      - name: checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      # Gradle/Stonecutter 用 25；游戏、编译和契约 JVM 由 Gradle toolchain 分别选取。
-      - name: setup Gradle launcher JDK 25
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: temurin
-      - name: setup Gradle cache and validate wrapper
-        uses: gradle/actions/setup-gradle@v6
-      - name: make gradle wrapper executable
+      - uses: gradle/actions/setup-gradle@v6
+      - name: make wrapper executable
         run: chmod +x ./gradlew
-      - name: install Mesa OpenGL and Lavapipe Vulkan software graphics
-        run: bash .github/scripts/setup-linux-graphics.sh
-      - name: record actual software GPU capabilities
-        shell: bash
-        run: |
-          mkdir -p "build/versions/$MC_VERSION/reports/graphics"
-          xvfb-run -a glxinfo -B \
-            | tee "build/versions/$MC_VERSION/reports/graphics/opengl.txt"
-          xvfb-run -a vulkaninfo --summary \
-            | tee "build/versions/$MC_VERSION/reports/graphics/vulkan.txt"
-      # 26.4 官方要求 Vulkan 1.2，已移除 dynamic rendering/push descriptor 要求。
-      # https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4
-      # 新版烟测必须实际选择 Vulkan，不因 Lavapipe 能力不足而跳过或回退通过。
-      - name: full build, codeCheck, remapJar and real client startup smoke
+      # 先以最低依赖编译适配模块；最终客户端门禁只运行组装后的同一个 jar。
+      - name: build, code checks and all contracts at the dependency floor
         run: >-
-          xvfb-run -a ./gradlew "-PmcVersion=$MC_VERSION"
-          build codeCheck remapJar clientSmokeTest --continue --stacktrace --no-daemon
-      - name: capture versioned build artifacts
+          ./gradlew "-PmcVersion=$MC_VERSION" -PdependencyProfile=minimum
+          build codeCheck remapJar dependencyProfileContractTest
+          --continue --stacktrace --no-daemon
+      - name: capture internal variant for universal assembly
         uses: actions/upload-artifact@v7
         with:
           name: Artifacts-mc${{ matrix.target.mc }}-linux-x64
-          path: build/versions/${{ matrix.target.mc }}/libs/
+          path: >-
+            build/versions/${{ matrix.target.mc }}/libs/openst_downloader-${{
+            needs.matrix.outputs.version }}+mc${{ matrix.target.mc }}.jar
           if-no-files-found: error
-      - name: capture reports and client startup evidence even on failure
+      - name: capture reports even on failure
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -88,9 +82,82 @@ jobs:
           path: |
             build/versions/${{ matrix.target.mc }}/reports/
             build/versions/${{ matrix.target.mc }}/test-results/
-            build/versions/${{ matrix.target.mc }}/smoke-run/
-            build/versions/${{ matrix.target.mc }}/client-smoke.properties
-            build/versions/${{ matrix.target.mc }}/client-smoke-failure.txt
+          if-no-files-found: warn
+
+  universal:
+    name: assemble the single installable jar
+    needs: [matrix, compatibility]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Artifacts-mc*-linux-x64
+          path: universal-input
+          merge-multiple: false
+          digest-mismatch: error
+      - name: require every compatible implementation and deduplicate shared resources
+        env:
+          MOD_VERSION: ${{ needs.matrix.outputs.version }}
+        run: >-
+          python .github/scripts/universal-jar.py assemble --input universal-input
+          --output "build/libs/openst_downloader-$MOD_VERSION.jar"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UniversalJar
+          path: build/libs/*.jar
+          if-no-files-found: error
+
+  universal-runtime:
+    name: installed jar / ${{ matrix.target.mc }} / ${{ matrix.target.profile }} dependencies
+    needs: [matrix, universal]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        target: ${{ fromJSON(needs.matrix.outputs.runtime) }}
+    env:
+      MC_VERSION: ${{ matrix.target.mc }}
+      DEPENDENCY_PROFILE: ${{ matrix.target.profile }}
+      MOD_VERSION: ${{ needs.matrix.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: UniversalJar
+          path: build/universal-artifact
+          digest-mismatch: error
+      - name: make wrapper executable
+        run: chmod +x ./gradlew
+      - name: install actual software graphics backends
+        run: bash .github/scripts/setup-linux-graphics.sh
+      - name: run the installed artifact with exact dependency versions
+        run: >-
+          xvfb-run -a ./gradlew "-PmcVersion=$MC_VERSION"
+          "-PdependencyProfile=$DEPENDENCY_PROFILE"
+          "-PuniversalJar=$PWD/build/universal-artifact/openst_downloader-$MOD_VERSION.jar"
+          universalClientSmokeTest --stacktrace --no-daemon
+      - name: capture selected variant, artifact hash, native frames and settings proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: InstalledJar-mc${{ matrix.target.mc }}-${{ matrix.target.profile }}
+          path: build/versions/${{ matrix.target.mc }}/universal-smoke/${{ matrix.target.profile }}/
           if-no-files-found: warn
 
   shared-regression:
@@ -115,44 +182,35 @@ jobs:
     env:
       MC_VERSION: ${{ matrix.target.mc }}
     steps:
-      - name: checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: setup Gradle launcher JDK 25
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: temurin
-      - name: setup Gradle cache and validate wrapper
-        uses: gradle/actions/setup-gradle@v6
-      - name: make gradle wrapper executable
+      - uses: gradle/actions/setup-gradle@v6
+      - name: make wrapper executable
         if: runner.os != 'Windows'
         run: chmod +x ./gradlew
-      - name: full original build and all contracts including Precomp and WebP (Linux)
+      - name: full contracts including Precomp and WebP (Linux)
         if: runner.os == 'Linux'
         run: >-
-          ./gradlew "-PmcVersion=$MC_VERSION" build portableCheck remapJar
-          --continue --stacktrace --no-daemon
-      - name: full original build and all contracts including Precomp and WebP (Windows)
+          ./gradlew "-PmcVersion=$MC_VERSION" -PdependencyProfile=minimum
+          build portableCheck remapJar --continue --stacktrace --no-daemon
+      - name: full contracts including Precomp and WebP (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: >-
-          .\gradlew.bat "-PmcVersion=$env:MC_VERSION" build portableCheck remapJar
-          --continue --stacktrace --no-daemon
-      # Precomp 0.4.7 没有官方 macOS 工具，不能把可移植契约伪称完整原生链验证。
-      - name: portable contracts including real WebP and remapJar (macOS, no Precomp tool)
+          .\gradlew.bat "-PmcVersion=$env:MC_VERSION" -PdependencyProfile=minimum
+          build portableCheck remapJar --continue --stacktrace --no-daemon
+      # Precomp 无官方 macOS 工具；仍执行真实图片及全部可移植契约。
+      - name: portable contracts including real WebP (macOS)
         if: runner.os == 'macOS'
         run: >-
-          ./gradlew "-PmcVersion=$MC_VERSION" portableCheck remapJar
-          --continue --stacktrace --no-daemon
-      - name: capture versioned build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: SharedArtifacts-mc${{ matrix.target.mc }}-${{ matrix.platform.name }}
-          path: build/versions/${{ matrix.target.mc }}/libs/
-          if-no-files-found: error
-      - name: capture check reports even on failure
+          ./gradlew "-PmcVersion=$MC_VERSION" -PdependencyProfile=minimum
+          portableCheck remapJar --continue --stacktrace --no-daemon
+      - name: capture reports even on failure
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -163,30 +221,27 @@ jobs:
           if-no-files-found: warn
 
   release:
-    name: publish all Minecraft jars
+    name: publish the verified universal jar
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [matrix, compatibility, shared-regression]
+    needs: [matrix, compatibility, universal, universal-runtime, shared-regression]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
       contents: write
     steps:
-      - name: checkout verified release tag
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: download this run's verified Minecraft artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          pattern: Artifacts-mc*-linux-x64
-          path: release-input
-          merge-multiple: false
+          name: UniversalJar
+          path: release-input/UniversalJar
           digest-mismatch: error
-      - name: require every target's installable jar
+      - name: select only the unchanged universal artifact
         id: assets
         run: node .github/scripts/release-assets.mjs stage
-      - name: publish GitHub Release after all attachments upload
+      - name: publish only after every dependency-boundary smoke passes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -198,5 +253,4 @@ jobs:
           if [[ "$PRERELEASE" == "true" ]]; then
             flags+=(--prerelease --latest=false)
           fi
-          # gh 先创建草稿并上传全部附件，成功后才公开；不覆盖已发布版本。
           gh release create "$RELEASE_TAG" release-assets/*.jar "${flags[@]}"
