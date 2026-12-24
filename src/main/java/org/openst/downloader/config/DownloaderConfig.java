@@ -140,9 +140,11 @@ public final class DownloaderConfig {
     boolean blockComment = false;
     int previous = -1;
     int depth = 0;
-    for (int i = 0; i < source.length(); i++) {
+    int cursor = 0;
+    while (cursor < source.length()) {
+      int i = cursor++;
       char current = source.charAt(i);
-      char next = i + 1 < source.length() ? source.charAt(i + 1) : 0;
+      char next = cursor < source.length() ? source.charAt(cursor) : 0;
       if (lineComment) {
         if (current == '\n' || current == '\r') {
           lineComment = false;
@@ -152,7 +154,7 @@ public final class DownloaderConfig {
       if (blockComment) {
         if (current == '*' && next == '/') {
           blockComment = false;
-          i++;
+          cursor++;
         }
         continue;
       }
@@ -173,7 +175,7 @@ public final class DownloaderConfig {
       }
       if (current == '/' && next == '*') {
         blockComment = true;
-        i++;
+        cursor++;
         continue;
       }
       if (current == '"' || current == '\'') {

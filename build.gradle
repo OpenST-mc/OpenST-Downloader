@@ -1,6 +1,7 @@
 plugins {
 	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
 	id 'maven-publish'
+  id 'checkstyle'
 }
 
 version = project.mod_version
@@ -46,6 +47,30 @@ sourceSets {
     compileClasspath += sourceSets.client.compileClasspath
     runtimeClasspath += output + compileClasspath + sourceSets.client.runtimeClasspath
   }
+}
+
+checkstyle {
+  toolVersion = '10.24.0'
+  configFile = file('config/checkstyle/checkstyle.xml')
+  ignoreFailures = false
+  maxErrors = 0
+  maxWarnings = 0
+}
+
+tasks.withType(Checkstyle).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+  reports {
+    xml.required = true
+    html.required = true
+  }
+}
+
+tasks.register('codeCheck') {
+  group = 'verification'
+  description = 'Checks all Java source sets with zero tolerated Checkstyle violations.'
+  dependsOn tasks.withType(Checkstyle)
 }
 
 tasks.register('archiveContractTest', JavaExec) {
@@ -100,7 +125,17 @@ tasks.register('downloadContractTest', JavaExec) {
   }
 }
 
+tasks.register('portableCheck') {
+  group = 'verification'
+  description = 'Runs code checks and contracts that do not require Precomp native tools.'
+  // Precomp 0.4.7 没有官方 macOS 工具，可移植检查不依赖原生还原链。
+  dependsOn tasks.named('codeCheck'), tasks.named('archiveContractTest'),
+    tasks.named('configContractTest'), tasks.named('previewContractTest'),
+    tasks.named('markdownContractTest'), tasks.named('renderingContractTest')
+}
+
 tasks.named('check') {
+  dependsOn tasks.named('codeCheck')
   dependsOn tasks.named('archiveContractTest'), tasks.named('downloadContractTest'),
     tasks.named('previewContractTest'), tasks.named('markdownContractTest'),
     tasks.named('renderingContractTest'), tasks.named('litematicStorageContractTest'),
