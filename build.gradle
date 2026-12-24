@@ -156,6 +156,10 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 tasks.withType(JavaExec).configureEach {
+  if (name.endsWith('ContractTest')) {
+    // 静态检查先执行，避免其独立 JVM 抢占带截止时间的解析回归。
+    mustRunAfter tasks.withType(Checkstyle)
+  }
   javaLauncher = javaToolchains.launcherFor {
     languageVersion = JavaLanguageVersion.of(21)
   }
