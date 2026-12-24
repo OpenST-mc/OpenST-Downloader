@@ -1,0 +1,37 @@
+tasks.register('dependencyProfileContractTest') {
+  group = 'verification'
+  description = 'Checks selected dependency pins and the installable minimum dependency metadata.'
+  dependsOn tasks.named('processResources')
+  doLast {
+    def matrix = new groovy.json.JsonSlurper().parse(
+      rootProject.file('gradle/minecraft-targets.json'))
+    def target = matrix.targets[sc.current.version]
+    def profile = providers.gradleProperty('dependencyProfile').getOrElse('current')
+    def expected = profile == 'minimum'
+      ? [loader: target.minLoader, api: target.minFabricApi]
+      : [loader: target.loader, api: target.fabricApi]
+    [loader: ['net.fabricmc', 'fabric-loader'],
+      api: ['net.fabricmc.fabric-api', 'fabric-api']].each { key, coordinate ->
+      def actual = configurations.collectMany { it.dependencies.toList() }
+        .findAll { it.group == coordinate[0] && it.name == coordinate[1] }
+        .collect { it.version }.unique()
+      if (actual != [expected[key]]) {
+        throw new GradleException("${profile}: wrong ${key} dependency: ${actual}")
+      }
+    }
+    def metadata = new groovy.json.JsonSlurper().parse(
+      new File(tasks.named('processResources').get().destinationDir, 'fabric.mod.json'))
+    if (metadata.depends.fabricloader != ">=${target.minLoader}".toString()
+      || metadata.depends[target.fabricApiId] != ">=${target.minFabricApi}".toString()) {
+      throw new GradleException("${profile}: packaged dependencies are not the verified minima")
+    }
+    if (project.ext.fabricRuntime != [loader: expected.loader, api: expected.api,
+        profile: profile]) {
+      throw new GradleException("${profile}: runtime dependencies differ from compilation")
+    }
+  }
+}
+
+tasks.named('check') {
+  dependsOn tasks.named('dependencyProfileContractTest')
+}

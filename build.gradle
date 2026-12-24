@@ -10,6 +10,17 @@ def matrix = new groovy.json.JsonSlurper().parse(rootProject.file('gradle/minecr
 def target = matrix.targets[minecraftVersion]
 def targetJava = target.java as int
 def unobfuscated = sc.current.parsed.matches('>=26.1')
+def dependencyProfile = providers.gradleProperty('dependencyProfile').getOrElse('current')
+if (!(dependencyProfile in ['minimum', 'current'])) {
+  throw new GradleException("Unknown dependencyProfile '${dependencyProfile}'; use minimum or current")
+}
+def effectiveLoaderVersion = dependencyProfile == 'minimum' ? target.minLoader : target.loader
+def effectiveFabricApiVersion = dependencyProfile == 'minimum' ? target.minFabricApi : target.fabricApi
+ext.fabricRuntime = [
+  loader: effectiveLoaderVersion,
+  api: effectiveFabricApiVersion,
+  profile: dependencyProfile
+]
 
 // 26.1 起不再混淆，不能继续对其应用旧版重映射插件。
 apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
@@ -59,9 +70,9 @@ dependencies {
     mappings loom.officialMojangMappings()
   }
   add(unobfuscated ? 'implementation' : 'modImplementation',
-    "net.fabricmc:fabric-loader:${target.loader}")
+    "net.fabricmc:fabric-loader:${effectiveLoaderVersion}")
   add(unobfuscated ? 'implementation' : 'modImplementation',
-    "net.fabricmc.fabric-api:fabric-api:${target.fabricApi}")
+    "net.fabricmc.fabric-api:fabric-api:${effectiveFabricApiVersion}")
   // 这里只编译可选集成 API，不需要 Mod Menu 自身的运行时插件依赖。
   add(unobfuscated ? 'compileOnly' : 'modCompileOnly',
     "com.terraformersmc:modmenu:${target.modmenu}") {
@@ -210,9 +221,9 @@ def resourceProperties = [
   minecraft_dependency: "=${minecraftVersion}".toString(),
   java_version: targetJava.toString(),
   mixin_java: "JAVA_${targetJava}".toString(),
-  loader_version: target.loader,
-  fabric_api_version: target.fabricApi,
-  fabric_api_id: sc.current.parsed.matches('<1.19.2') ? 'fabric' : 'fabric-api',
+  min_loader_version: target.minLoader,
+  min_fabric_api_version: target.minFabricApi,
+  fabric_api_id: target.fabricApiId,
   modmenu_version: target.modmenu
 ]
 tasks.withType(ProcessResources).configureEach {
@@ -268,6 +279,7 @@ if (unobfuscated) {
 }
 
 apply from: rootProject.file('gradle/client-smoke.gradle')
+apply from: rootProject.file('gradle/dependency-profile-contract.gradle')
 
 publishing {
   publications {

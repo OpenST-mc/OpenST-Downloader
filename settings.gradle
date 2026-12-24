@@ -15,6 +15,15 @@ pluginManagement {
     throw new GradleException("Unsupported mcVersion '${requestedVersion}'. " +
       "Choose one of: ${matrix.targets.keySet().join(', ')}")
   }
+  def profile = providers.gradleProperty('dependencyProfile').orElse('current').get()
+  if (!(profile in ['minimum', 'current'])) {
+    throw new GradleException("Unsupported dependencyProfile '${profile}'")
+  }
+  for (String field : ['minLoader', 'minFabricApi', 'fabricApiId']) {
+    if (!(target[field] instanceof String) || target[field].isBlank()) {
+      throw new GradleException("Minecraft ${requestedVersion} is missing ${field}")
+    }
+  }
   plugins {
     id 'net.fabricmc.fabric-loom-remap' version target.loom
     id 'net.fabricmc.fabric-loom' version target.loom

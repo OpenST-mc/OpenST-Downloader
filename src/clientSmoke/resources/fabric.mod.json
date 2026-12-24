@@ -11,7 +11,7 @@
   "mixins": ["openst-client-smoke.mixins.json"],
   "depends": {
     "openst_downloader": "*",
-    "fabricloader": ">=${loader_version}",
+    "fabricloader": ">=${min_loader_version}",
     "${fabric_api_id}": "*",
     "minecraft": "${minecraft_dependency}",
     "java": ">=${java_version}"
