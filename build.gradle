@@ -21,7 +21,15 @@ layout.buildDirectory = rootProject.layout.projectDirectory.dir("build/versions/
 
 repositories {
   mavenCentral()
-  maven { url 'https://maven.terraformersmc.com/releases/' }
+  // Mod Menu 不在 Central 发布，独占路由避免无效查询被限流后阻断正确仓库。
+  exclusiveContent {
+    forRepository {
+      maven { url 'https://maven.terraformersmc.com/releases/' }
+    }
+    filter {
+      includeGroup 'com.terraformersmc'
+    }
+  }
 }
 
 stonecutter {
