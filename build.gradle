@@ -135,6 +135,10 @@ tasks.register('downloadContractTest', JavaExec) {
 }
 
 ['previewContractTest': 'preview.PreviewContractTest',
+ 'previewLifecycleContractTest': 'preview.PreviewLifecycleContractTest',
+ 'imageSecurityContractTest': 'preview.ImageSecurityContractTest',
+ 'pinnedImageTlsContractTest': 'preview.PinnedImageTlsContractTest',
+ 'imageUrlContractTest': 'network.ImageUrlContractTest',
  'markdownContractTest': 'markdown.MarkdownContractTest',
  'renderingContractTest': 'markdown.RenderingContractTest'].each { taskName, entrypoint ->
   tasks.register(taskName, JavaExec) {
@@ -150,7 +154,10 @@ tasks.register('portableCheck') {
   // Precomp 0.4.7 没有官方 macOS 工具，可移植检查不依赖原生还原链。
   dependsOn tasks.named('codeCheck'), tasks.named('archiveContractTest'),
     tasks.named('configContractTest'), tasks.named('previewContractTest'),
-    tasks.named('markdownContractTest'), tasks.named('renderingContractTest')
+    tasks.named('markdownContractTest'), tasks.named('renderingContractTest'),
+    tasks.named('networkContractTest'), tasks.named('previewLifecycleContractTest'),
+    tasks.named('imageSecurityContractTest'), tasks.named('pinnedImageTlsContractTest'),
+    tasks.named('imageUrlContractTest')
 }
 
 tasks.named('check') {
@@ -158,7 +165,9 @@ tasks.named('check') {
   dependsOn tasks.named('archiveContractTest'), tasks.named('downloadContractTest'),
     tasks.named('previewContractTest'), tasks.named('markdownContractTest'),
     tasks.named('renderingContractTest'), tasks.named('litematicStorageContractTest'),
-    tasks.named('configContractTest')
+    tasks.named('configContractTest'), tasks.named('networkContractTest'),
+    tasks.named('previewLifecycleContractTest'), tasks.named('imageSecurityContractTest'),
+    tasks.named('pinnedImageTlsContractTest'), tasks.named('imageUrlContractTest')
 }
 
 processResources {

@@ -46,9 +46,6 @@ public class OpenSTDownloaderClient implements ClientModInitializer {
 
   @Override
   public void onInitializeClient() {
-    ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-      PreviewLoader.clearCache(client.getTextureManager());
-    });
     directOpenKey = KeyBindingHelper.registerKeyBinding(
       new KeyMapping("key.openst_downloader.open",
         GLFW.GLFW_KEY_H, "category.openst_downloader"));
