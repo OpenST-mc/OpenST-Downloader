@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -112,10 +113,14 @@ final class PreviewDecoder {
     }
   }
 
-  private static synchronized Path decoderExecutable() throws IOException {
-    if (executable != null) return executable;
+  static synchronized Path decoderExecutable() throws IOException {
+    if (executable != null && Files.isRegularFile(executable) && Files.isExecutable(executable)) {
+      return executable;
+    }
+    executable = null;
     boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-    String resource = decoderResource();
+    String resource = decoderResource(System.getProperty("os.name", ""),
+      System.getProperty("os.arch", ""));
     Path path = Files.createTempFile("openst-dwebp-", windows ? ".exe" : "");
     try (InputStream input = PreviewDecoder.class.getResourceAsStream(
         "/assets/openst_downloader/natives/" + resource)) {
@@ -132,13 +137,16 @@ final class PreviewDecoder {
     }
   }
 
-  private static String decoderResource() throws IOException {
-    String os = System.getProperty("os.name", "");
-    String arch = System.getProperty("os.arch", "");
-    if (os.startsWith("Windows")) return "dwebp.exe";
-    if (os.equals("Linux") && (arch.equals("amd64") || arch.equals("x86_64"))) {
-      return "dwebp-linux-x86_64";
+  static String decoderResource(String system, String architecture) throws IOException {
+    String os = system.toLowerCase(Locale.ROOT);
+    String arch = architecture.toLowerCase(Locale.ROOT);
+    boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
+    if (os.startsWith("windows") && x64) return "dwebp.exe";
+    if (os.equals("linux") && x64) return "dwebp-linux-x86_64";
+    if (os.startsWith("mac") || os.equals("darwin")) {
+      if (x64) return "dwebp-macos-x86_64";
+      if (arch.equals("aarch64") || arch.equals("arm64")) return "dwebp-macos-arm64";
     }
-    throw new IOException("Bundled WebP decoder requires Windows or Linux x64");
+    throw new IOException("Unsupported bundled WebP decoder platform: " + system + "/" + architecture);
   }
 }

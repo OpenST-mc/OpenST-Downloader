@@ -7,7 +7,11 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.imageio.ImageIO;
@@ -23,6 +27,8 @@ public final class PreviewContractTest {
     preservesDecodedResolutionAndPixels();
     decodesPngLargerThanNativeStack();
     decodesBundledWebpWithoutResizing();
+    bundledMacDecodersMatchTheirArchitectures();
+    recoversAfterExtractedDecoderIsRemoved();
     rejectsInvalidImages();
     publishesOnlyAfterUploadAndInvalidatesStaleWork();
     keepsVisibleTextureDuringRetryAndBoundsResources();
@@ -161,14 +167,66 @@ public final class PreviewContractTest {
   }
 
   private static void decodesBundledWebpWithoutResizing() throws Exception {
-    byte[] bytes;
-    try (var input = PreviewContractTest.class.getResourceAsStream("preview.webp")) {
-      if (input == null) throw new AssertionError("Missing WebP test fixture");
-      bytes = input.readAllBytes();
+    byte[] bytes = webpFixture();
+    BufferedImage expected;
+    try (var input = PreviewContractTest.class.getResourceAsStream("preview-expected.png")) {
+      if (input == null) throw new AssertionError("Missing accepted WebP pixel reference");
+      expected = ImageIO.read(input);
     }
     BufferedImage image = decode(bytes);
     equal(128, image.getWidth());
     equal(128, image.getHeight());
+    try (var texture = PreviewLoader.decodeImage(bytes)) {
+      equal(expected.getWidth(), texture.getWidth());
+      equal(expected.getHeight(), texture.getHeight());
+      for (int y = 0; y < expected.getHeight(); y++) {
+        for (int x = 0; x < expected.getWidth(); x++) {
+          int argb = expected.getRGB(x, y);
+          equal(argb, image.getRGB(x, y));
+          int abgr = (argb & 0xFF00FF00) | ((argb & 255) << 16) | ((argb >>> 16) & 255);
+          equal(abgr, texture.getPixelRGBA(x, y));
+        }
+      }
+    }
+  }
+
+  private static byte[] webpFixture() throws IOException {
+    try (var input = PreviewContractTest.class.getResourceAsStream("preview.webp")) {
+      if (input == null) throw new AssertionError("Missing WebP test fixture");
+      return input.readAllBytes();
+    }
+  }
+
+  private static void bundledMacDecodersMatchTheirArchitectures() throws IOException {
+    // 校验真实 Mach-O 的 CPU 类型，防止包内混入能找到但不能执行的工具。
+    assertMachO("Mac OS X", "x86_64", 0x01000007);
+    assertMachO("Mac OS X", "aarch64", 0x0100000C);
+    assertMachO("Darwin", "arm64", 0x0100000C);
+  }
+
+  private static void assertMachO(String os, String arch, int cpu) throws IOException {
+    String resource = PreviewDecoder.decoderResource(os, arch);
+    try (var input = PreviewDecoder.class.getResourceAsStream(
+        "/assets/openst_downloader/natives/" + resource)) {
+      if (input == null) throw new AssertionError("Missing native decoder for " + os + "/" + arch);
+      var header = ByteBuffer.wrap(input.readNBytes(8)).order(ByteOrder.LITTLE_ENDIAN);
+      equal(0xFEEDFACF, header.getInt());
+      equal(cpu, header.getInt());
+    }
+  }
+
+  private static void recoversAfterExtractedDecoderIsRemoved() throws IOException {
+    byte[] bytes = webpFixture();
+    BufferedImage expected = decode(bytes);
+    Files.delete(PreviewDecoder.decoderExecutable());
+    BufferedImage actual = decode(bytes);
+    equal(expected.getWidth(), actual.getWidth());
+    equal(expected.getHeight(), actual.getHeight());
+    for (int y = 0; y < expected.getHeight(); y++) {
+      for (int x = 0; x < expected.getWidth(); x++) {
+        equal(expected.getRGB(x, y), actual.getRGB(x, y));
+      }
+    }
   }
 
   private static BufferedImage decode(byte[] bytes) throws IOException {
@@ -182,13 +240,30 @@ public final class PreviewContractTest {
     } catch (IOException expected) {
       // 无效远端内容必须成为可重试的失败，不能发布空纹理。
     }
-    byte[] oversized = java.util.HexFormat.of().parseHex(
+    for (byte[] invalid : List.of(new byte[0], new byte[PreviewDecoder.MAX_BYTES + 1])) {
+      assertRejected(invalid, "byte limit");
+    }
+    byte[] extended = java.util.HexFormat.of().parseHex(
       "524946461600000057454250565038580a00000000000000ffffffffffff");
+    byte[] lossy = Arrays.copyOf(webpFixture(), 30);
+    lossy[26] = (byte) 0xFF;
+    lossy[27] = 0x3F;
+    lossy[28] = (byte) 0xFF;
+    lossy[29] = 0x3F;
+    byte[] lossless = java.util.HexFormat.of().parseHex(
+      "5249464616000000574542505650384c050000002fffffffff0f0000000000");
+    for (byte[] oversized : List.of(extended, lossy, lossless)) {
+      assertRejected(oversized, "pixel limit");
+    }
+    assertRejected(Arrays.copyOf(webpFixture(), 30), "WebP decoder failed");
+  }
+
+  private static void assertRejected(byte[] bytes, String reason) throws IOException {
     try {
-      PreviewDecoder.prepare(oversized);
-      throw new AssertionError("Oversized WebP accepted");
+      PreviewDecoder.prepare(bytes);
+      throw new AssertionError("Invalid image accepted: " + reason);
     } catch (IOException expected) {
-      equal(true, expected.getMessage().contains("pixel limit"));
+      equal(true, expected.getMessage().contains(reason));
     }
   }
 
