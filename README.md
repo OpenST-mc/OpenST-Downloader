@@ -63,8 +63,8 @@ PowerShell：
 再推送对应的 `v<mod_version>` 标签，例如：
 
 ```shell
-git tag -a v1.1.0 -m "Release v1.1.0"
-git push origin v1.1.0
+git tag -a v1.1.1 -m "Release v1.1.1"
+git push origin v1.1.1
 ```
 
 - 标签必须与 `mod_version` 一致；普通分支提交和 PR 不会创建 Release。
@@ -72,7 +72,7 @@ git push origin v1.1.0
   GitHub Release 只发布经过验证的同一个通用 jar。
 - 任一目标缺失或文件为空都会阻止发布；不附带 sources、dev 或测试 mod。
 - 附件全部上传成功后才公开 Release，不覆盖已发布版本。
-- `v1.1.0-beta.1` 这类标签自动标记为预发布，不设为 Latest。
+- `v1.1.1-beta.1` 这类标签自动标记为预发布，不设为 Latest。
 - 使用 GitHub Actions 自带令牌，不需要额外配置发布密钥。
 
 ## 下载

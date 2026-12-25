@@ -29,8 +29,8 @@ def prepareAssets = tasks.register('prepareClientSmokeAssets') {
     }
     def pool = Executors.newFixedThreadPool(Math.min(Runtime.runtime.availableProcessors(), 8))
     pool.withCloseable {
-      def downloads = index.objects.values().collect { object ->
-        def hash = object.hash
+      // 多个资源名可能共享同一对象，必须按哈希去重，避免并发争用同一个临时文件。
+      def downloads = index.objects.values().collect { it.hash }.toSet().collect { hash ->
         def file = new File(directory, "objects/${hash.substring(0, 2)}/${hash}")
         pool.submit({
           loom.download("https://resources.download.minecraft.net/${hash.substring(0, 2)}/${hash}")
